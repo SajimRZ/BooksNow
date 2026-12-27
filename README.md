@@ -1,11 +1,7 @@
 # BooksNow · Mini Library Management System
 
-[![CI](https://github.com/DanAsad/folio-library/actions/workflows/ci.yml/badge.svg)](https://github.com/DanAsad/folio-library/actions/workflows/ci.yml)
-
 A small but complete library system: manage books and their physical copies, check them in and out, search the catalogue, run waitlists and fines, and get reading help from an AI librarian. It runs several libraries side by side and is available in English, French, Spanish and Italian.
 
-- **Live app:** https://folio-library-zeta.vercel.app
-- **Public catalogue (no sign-in):** https://folio-library-zeta.vercel.app/catalog
 - **Design decisions and trade-offs:** [docs/DECISIONS.md](docs/DECISIONS.md)
 
 ## Try it

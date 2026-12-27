@@ -8,7 +8,7 @@ import { deliverPendingEmails, generateReminders, pruneNotifications } from "@/l
 export const maxDuration = 60;
 
 /**
- * Daily job, triggered by Vercel Cron (see vercel.json) at 04:00 UTC.
+ * Daily job, triggered at 04:00 UTC.
  *  1. Demo deployments: restore the sample data so every reviewer starts clean.
  *  2. Expire reservations nobody picked up and pass the copy to the next person.
  *  3. Create "due soon" and overdue reminders, then email them if email is configured.
