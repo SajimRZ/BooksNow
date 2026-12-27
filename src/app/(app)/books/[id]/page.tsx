@@ -2,7 +2,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { differenceInCalendarDays } from "date-fns";
 import { ArrowLeft, CalendarClock, Hash, Languages, MapPin, Pencil, BookText, Building2, Users } from "lucide-react";
-import { asc, eq } from "drizzle-orm";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -11,7 +10,6 @@ import { BookCover } from "@/components/book-cover";
 import { AvailabilityBadge, Stars } from "@/components/books/bits";
 import { BookGrid } from "@/components/books/book-views";
 import { getDb } from "@/lib/db/client";
-import { memberships, users } from "@/lib/db/schema";
 import { getBook, getSimilarBooks } from "@/lib/library";
 import { can } from "@/lib/permissions";
 import { getCurrentUser, requireUser } from "@/lib/session";
@@ -48,14 +46,16 @@ export default async function BookPage({ params }: PageProps<"/books/[id]">) {
   const [similar, members] = await Promise.all([
     getSimilarBooks(book),
     staff
-      ? getDb().then((db) =>
-          db
-            .select({ id: users.id, name: users.name, email: users.email })
-            .from(memberships)
-            .innerJoin(users, eq(users.id, memberships.userId))
-            .where(eq(memberships.libraryId, lib.id))
-            .orderBy(asc(users.name)),
-        )
+      ? getDb().then(async (db) => {
+          const memberDocs = await db.memberships.find({ libraryId: lib.id }, { projection: { userId: 1 } }).toArray();
+          if (!memberDocs.length) return [];
+          const userDocs = await db.users
+            .find({ _id: { $in: memberDocs.map((m) => m.userId) } }, { projection: { name: 1, email: 1 } })
+            .toArray();
+          return userDocs
+            .map((u) => ({ id: u._id, name: u.name, email: u.email }))
+            .sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email));
+        })
       : Promise.resolve([]),
   ]);
 

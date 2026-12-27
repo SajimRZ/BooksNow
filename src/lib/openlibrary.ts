@@ -11,7 +11,7 @@ export type OpenLibraryBook = {
   subjects?: string[];
 };
 
-const UA = { "User-Agent": "Folio-MiniLibrary/1.0 (demo library app)" };
+const UA = { "User-Agent": "BooksNow-MiniLibrary/1.0 (demo library app)" };
 
 function year(s?: string) {
   const m = s?.match(/\b(1[5-9]\d{2}|20\d{2})\b/);

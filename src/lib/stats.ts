@@ -1,41 +1,44 @@
 import "server-only";
-import { and, desc, eq, gte, isNull, lt, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
-import { activity, books, copies, fines, holds, loans, memberships, users } from "@/lib/db/schema";
+import { fromDoc } from "@/lib/db/schema";
 
 const DAY = 24 * 60 * 60 * 1000;
+
+function periodKey(date: Date, bucket: "week" | "month"): string {
+  const d = new Date(date);
+  d.setUTCHours(0, 0, 0, 0);
+  if (bucket === "month") d.setUTCDate(1);
+  else d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); // Monday
+  return d.toISOString().slice(0, 10);
+}
 
 export async function getLibraryStats(libraryId: string) {
   const db = await getDb();
   const now = new Date();
-  const [[titles], [copyCount], [onLoan], [overdue], [members], [waiting], [last30], [owed]] = await Promise.all([
-    db.select({ n: sql<number>`count(*)::int` }).from(books).where(eq(books.libraryId, libraryId)),
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(copies)
-      .innerJoin(books, eq(books.id, copies.bookId))
-      .where(and(eq(books.libraryId, libraryId), eq(copies.status, "active"))),
-    db.select({ n: sql<number>`count(*)::int` }).from(loans).where(and(eq(loans.libraryId, libraryId), isNull(loans.returnedAt))),
-    db.select({ n: sql<number>`count(*)::int` }).from(loans).where(and(eq(loans.libraryId, libraryId), isNull(loans.returnedAt), lt(loans.dueAt, now))),
-    db.select({ n: sql<number>`count(*)::int` }).from(memberships).where(and(eq(memberships.libraryId, libraryId), eq(memberships.role, "member"))),
-    db.select({ n: sql<number>`count(*)::int` }).from(holds).where(and(eq(holds.libraryId, libraryId), eq(holds.status, "waiting"))),
-    db.select({ n: sql<number>`count(*)::int` }).from(loans).where(and(eq(loans.libraryId, libraryId), gte(loans.borrowedAt, new Date(now.getTime() - 30 * DAY)))),
-    db
-      .select({ n: sql<number>`coalesce(sum(${fines.amountCents}), 0)::int`, people: sql<number>`count(distinct ${fines.userId})::int` })
-      .from(fines)
-      .where(and(eq(fines.libraryId, libraryId), eq(fines.status, "open"))),
+  const bookIds = await db.books.distinct("_id", { libraryId });
+  const [titles, copyCount, onLoan, overdue, members, waiting, last30, owedDocs] = await Promise.all([
+    Promise.resolve(bookIds.length),
+    bookIds.length ? db.copies.countDocuments({ bookId: { $in: bookIds }, status: "active" }) : Promise.resolve(0),
+    db.loans.countDocuments({ libraryId, returnedAt: null }),
+    db.loans.countDocuments({ libraryId, returnedAt: null, dueAt: { $lt: now } }),
+    db.memberships.countDocuments({ libraryId, role: "member" }),
+    db.holds.countDocuments({ libraryId, status: "waiting" }),
+    db.loans.countDocuments({ libraryId, borrowedAt: { $gte: new Date(now.getTime() - 30 * DAY) } }),
+    db.fines.find({ libraryId, status: "open" }, { projection: { amountCents: 1, userId: 1 } }).toArray(),
   ]);
+  const owedCents = owedDocs.reduce((sum, f) => sum + f.amountCents, 0);
+  const owingMembers = new Set(owedDocs.map((f) => f.userId)).size;
   return {
-    titles: titles.n,
-    copies: copyCount.n,
-    onLoan: onLoan.n,
-    overdue: overdue.n,
-    members: members.n,
-    waiting: waiting.n,
-    loans30d: last30.n,
-    owedCents: owed.n,
-    owingMembers: owed.people,
-    utilisation: copyCount.n ? Math.round((onLoan.n / copyCount.n) * 100) : 0,
+    titles,
+    copies: copyCount,
+    onLoan,
+    overdue,
+    members,
+    waiting,
+    loans30d: last30,
+    owedCents,
+    owingMembers,
+    utilisation: copyCount ? Math.round((onLoan / copyCount) * 100) : 0,
   };
 }
 
@@ -43,69 +46,100 @@ export async function getLibraryStats(libraryId: string) {
 export async function getWeeklyLoans(libraryId: string, weeks = 12) {
   const db = await getDb();
   const since = new Date(Date.now() - weeks * 7 * DAY);
-  const rows = await db
-    .select({
-      week: sql<string>`to_char(date_trunc('week', ${loans.borrowedAt}), 'YYYY-MM-DD')`,
-      loans: sql<number>`count(*)::int`,
-    })
-    .from(loans)
-    .where(and(eq(loans.libraryId, libraryId), gte(loans.borrowedAt, since)))
-    .groupBy(sql`1`)
-    .orderBy(sql`1`);
-  const byWeek = new Map(rows.map((r) => [r.week, r]));
+  const docs = await db.loans
+    .find({ libraryId, borrowedAt: { $gte: since } }, { projection: { borrowedAt: 1 } })
+    .toArray();
+  const byWeek = new Map<string, number>();
+  for (const d of docs) {
+    const k = periodKey(d.borrowedAt, "week");
+    byWeek.set(k, (byWeek.get(k) ?? 0) + 1);
+  }
   const out: { week: string; loans: number }[] = [];
   const start = new Date(since);
   start.setUTCHours(0, 0, 0, 0);
-  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7)); // Monday
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
   for (let d = start; d <= new Date(); d = new Date(d.getTime() + 7 * DAY)) {
     const key = d.toISOString().slice(0, 10);
-    out.push({ week: key, loans: byWeek.get(key)?.loans ?? 0 });
+    out.push({ week: key, loans: byWeek.get(key) ?? 0 });
   }
   return out.slice(-weeks);
 }
 
 export async function getGenreBreakdown(libraryId: string, days = 90) {
   const db = await getDb();
-  return db
-    .select({ genre: sql<string>`coalesce(${books.genre}, 'Other')`, loans: sql<number>`count(*)::int` })
-    .from(loans)
-    .innerJoin(books, eq(books.id, loans.bookId))
-    .where(and(eq(loans.libraryId, libraryId), gte(loans.borrowedAt, new Date(Date.now() - days * DAY))))
-    .groupBy(sql`1`)
-    .orderBy(desc(sql`2`))
-    .limit(7);
+  const docs = await db.loans
+    .find({ libraryId, borrowedAt: { $gte: new Date(Date.now() - days * DAY) } }, { projection: { bookId: 1 } })
+    .toArray();
+  if (!docs.length) return [];
+  const bookDocs = await db.books.find({ libraryId }, { projection: { genre: 1 } }).toArray();
+  const genreByBook = new Map(bookDocs.map((b) => [b._id, b.genre ?? "Other"]));
+  const counts = new Map<string, number>();
+  for (const l of docs) {
+    const g = genreByBook.get(l.bookId) ?? "Other";
+    counts.set(g, (counts.get(g) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([genre, loans]) => ({ genre, loans }))
+    .sort((a, b) => b.loans - a.loans)
+    .slice(0, 7);
 }
 
 export async function getTopBooks(libraryId: string, limit = 5, days = 90) {
   const db = await getDb();
-  return db
-    .select({ id: books.id, title: books.title, author: books.author, coverUrl: books.coverUrl, loans: sql<number>`count(*)::int` })
-    .from(loans)
-    .innerJoin(books, eq(books.id, loans.bookId))
-    .where(and(eq(loans.libraryId, libraryId), gte(loans.borrowedAt, new Date(Date.now() - days * DAY))))
-    .groupBy(books.id)
-    .orderBy(desc(sql`count(*)`))
-    .limit(limit);
+  const docs = await db.loans
+    .find({ libraryId, borrowedAt: { $gte: new Date(Date.now() - days * DAY) } }, { projection: { bookId: 1 } })
+    .toArray();
+  if (!docs.length) return [];
+  const counts = new Map<string, number>();
+  for (const l of docs) counts.set(l.bookId, (counts.get(l.bookId) ?? 0) + 1);
+  const bookDocs = await db.books
+    .find({ _id: { $in: [...counts.keys()] } }, { projection: { title: 1, author: 1, coverUrl: 1 } })
+    .toArray();
+  return bookDocs
+    .map((b) => ({
+      id: b._id,
+      title: b.title,
+      author: b.author,
+      coverUrl: b.coverUrl,
+      loans: counts.get(b._id) ?? 0,
+    }))
+    .sort((a, b) => b.loans - a.loans)
+    .slice(0, limit);
 }
 
 export async function getOverdueLoans(libraryId: string, limit = 6) {
   const db = await getDb();
-  return db.query.loans.findMany({
-    where: and(eq(loans.libraryId, libraryId), isNull(loans.returnedAt), lt(loans.dueAt, new Date())),
-    with: { book: { columns: { id: true, title: true } }, user: { columns: { name: true, email: true } } },
-    orderBy: loans.dueAt,
-    limit,
-  });
+  const docs = await db.loans
+    .find({ libraryId, returnedAt: null, dueAt: { $lt: new Date() } })
+    .sort({ dueAt: 1 })
+    .limit(limit)
+    .toArray();
+  if (!docs.length) return [];
+  const [bookDocs, userDocs] = await Promise.all([
+    db.books.find({ _id: { $in: [...new Set(docs.map((d) => d.bookId))] } }, { projection: { title: 1 } }).toArray(),
+    db.users.find({ _id: { $in: [...new Set(docs.map((d) => d.userId))] } }, { projection: { name: 1, email: 1 } }).toArray(),
+  ]);
+  const bookMap = new Map(bookDocs.map((b) => [b._id, { id: b._id, title: b.title }]));
+  const userMap = new Map(userDocs.map((u) => [u._id, { name: u.name, email: u.email }]));
+  return docs.map((l) => ({
+    ...fromDoc(l),
+    book: bookMap.get(l.bookId) ?? { id: l.bookId, title: "" },
+    user: userMap.get(l.userId) ?? { name: null, email: "" },
+  }));
 }
 
 export async function getRecentActivity(libraryId: string, limit = 8) {
   const db = await getDb();
-  return db.query.activity.findMany({
-    where: eq(activity.libraryId, libraryId),
-    orderBy: desc(activity.createdAt),
-    limit,
-    with: { actor: { columns: { name: true } } },
-  });
+  const docs = await db.activity.find({ libraryId }).sort({ createdAt: -1 }).limit(limit).toArray();
+  const actorIds = [...new Set(docs.map((a) => a.actorId).filter((id): id is string => Boolean(id)))];
+  const actors = actorIds.length
+    ? await db.users.find({ _id: { $in: actorIds } }, { projection: { name: 1 } }).toArray()
+    : [];
+  const actorMap = new Map(actors.map((u) => [u._id, { name: u.name }]));
+  return docs.map((a) => ({
+    ...fromDoc(a),
+    actor: a.actorId ? actorMap.get(a.actorId) ?? null : null,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -118,133 +152,140 @@ export type ReportRange = (typeof REPORT_RANGES)[number];
 /** Everything on the reports page for one library and period. */
 export async function getReport(libraryId: string, days: ReportRange) {
   const db = await getDb();
+  const now = new Date();
   const since = new Date(Date.now() - days * DAY);
   const bucket = days > 90 ? "month" : "week";
-  // Raw SQL fragments get no column type, so dates go in as ISO strings (postgres.js can't send a Date there).
-  const sinceTs = sql`${since.toISOString()}::timestamptz`;
-  const inRange = and(eq(loans.libraryId, libraryId), gte(loans.borrowedAt, since));
 
-  const [[circ], [returned], [money], [joined], series, fineSeries, genres, topBooks, topMembers, collection] = await Promise.all([
-    db
-      .select({ loans: sql<number>`count(*)::int`, borrowers: sql<number>`count(distinct ${loans.userId})::int`, titles: sql<number>`count(distinct ${loans.bookId})::int` })
-      .from(loans)
-      .where(inRange),
-    db
-      .select({
-        n: sql<number>`count(*)::int`,
-        late: sql<number>`count(*) filter (where ${loans.returnedAt} > ${loans.dueAt})::int`,
-        avgDays: sql<number | null>`round(avg(extract(epoch from (${loans.returnedAt} - ${loans.borrowedAt})) / 86400)::numeric, 1)::float`,
-      })
-      .from(loans)
-      .where(and(eq(loans.libraryId, libraryId), gte(loans.returnedAt, since))),
-    db
-      .select({
-        charged: sql<number>`coalesce(sum(${fines.amountCents}) filter (where ${fines.createdAt} >= ${sinceTs}), 0)::int`,
-        collected: sql<number>`coalesce(sum(${fines.amountCents}) filter (where ${fines.status} = 'paid' and ${fines.resolvedAt} >= ${sinceTs}), 0)::int`,
-        waived: sql<number>`coalesce(sum(${fines.amountCents}) filter (where ${fines.status} = 'waived' and ${fines.resolvedAt} >= ${sinceTs}), 0)::int`,
-        outstanding: sql<number>`coalesce(sum(${fines.amountCents}) filter (where ${fines.status} = 'open'), 0)::int`,
-      })
-      .from(fines)
-      .where(eq(fines.libraryId, libraryId)),
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(memberships)
-      .where(and(eq(memberships.libraryId, libraryId), gte(memberships.createdAt, since))),
-    db
-      .select({
-        period: sql<string>`to_char(date_trunc(${bucket}, ${loans.borrowedAt}), 'YYYY-MM-DD')`,
-        loans: sql<number>`count(*)::int`,
-        late: sql<number>`count(*) filter (where coalesce(${loans.returnedAt}, now()) > ${loans.dueAt})::int`,
-      })
-      .from(loans)
-      .where(inRange)
-      .groupBy(sql`1`)
-      .orderBy(sql`1`),
-    db
-      .select({
-        period: sql<string>`to_char(date_trunc(${bucket}, ${fines.createdAt}), 'YYYY-MM-DD')`,
-        cents: sql<number>`sum(${fines.amountCents})::int`,
-      })
-      .from(fines)
-      .where(and(eq(fines.libraryId, libraryId), gte(fines.createdAt, since)))
-      .groupBy(sql`1`),
-    db
-      .select({ genre: sql<string>`coalesce(${books.genre}, 'Other')`, loans: sql<number>`count(*)::int` })
-      .from(loans)
-      .innerJoin(books, eq(books.id, loans.bookId))
-      .where(inRange)
-      .groupBy(sql`1`)
-      .orderBy(desc(sql`2`))
-      .limit(8),
-    db
-      .select({ id: books.id, title: books.title, author: books.author, loans: sql<number>`count(*)::int` })
-      .from(loans)
-      .innerJoin(books, eq(books.id, loans.bookId))
-      .where(inRange)
-      .groupBy(books.id)
-      .orderBy(desc(sql`count(*)`), books.title)
-      .limit(8),
-    db
-      .select({ id: users.id, name: sql<string>`coalesce(${users.name}, ${users.email})`, loans: sql<number>`count(*)::int` })
-      .from(loans)
-      .innerJoin(users, eq(users.id, loans.userId))
-      .where(inRange)
-      .groupBy(users.id)
-      .orderBy(desc(sql`count(*)`), sql`2`)
-      .limit(8),
-    db
-      .select({ status: copies.status, condition: copies.condition, n: sql<number>`count(*)::int` })
-      .from(copies)
-      .innerJoin(books, eq(books.id, copies.bookId))
-      .where(eq(books.libraryId, libraryId))
-      .groupBy(copies.status, copies.condition),
+  const [libLoans, returnedLoans, libFines, newMembers, bookDocs] = await Promise.all([
+    db.loans.find({ libraryId, borrowedAt: { $gte: since } }).toArray(),
+    db.loans.find({ libraryId, returnedAt: { $gte: since } }).toArray(),
+    db.fines.find({ libraryId }).toArray(),
+    db.memberships.countDocuments({ libraryId, createdAt: { $gte: since } }),
+    db.books.find({ libraryId }, { projection: { title: 1, author: 1, genre: 1 } }).toArray(),
   ]);
 
+  const bookIds = bookDocs.map((b) => b._id);
+  const [userDocs, copyDocs] = await Promise.all([
+    libLoans.length
+      ? db.users.find({ _id: { $in: [...new Set(libLoans.map((l) => l.userId))] } }, { projection: { name: 1, email: 1 } }).toArray()
+      : Promise.resolve([]),
+    bookIds.length ? db.copies.find({ bookId: { $in: bookIds } }, { projection: { status: 1, condition: 1 } }).toArray() : Promise.resolve([]),
+  ]);
+
+  const bookMap = new Map(bookDocs.map((b) => [b._id, b]));
+  const userMap = new Map(userDocs.map((u) => [u._id, u]));
+
+  const borrowers = new Set(libLoans.map((l) => l.userId)).size;
+  const titlesBorrowed = new Set(libLoans.map((l) => l.bookId)).size;
+  const lateReturns = returnedLoans.filter((l) => l.returnedAt && l.returnedAt > l.dueAt).length;
+  const avgLoanDays = returnedLoans.length
+    ? Math.round(
+        (returnedLoans.reduce((s, l) => s + ((l.returnedAt!.getTime() - l.borrowedAt.getTime()) / DAY), 0) / returnedLoans.length) * 10,
+      ) / 10
+    : 0;
+
+  let finesCharged = 0;
+  let finesCollected = 0;
+  let finesWaived = 0;
+  let finesOutstanding = 0;
+  const fineBy = new Map<string, number>();
+  for (const f of libFines) {
+    if (f.createdAt >= since) {
+      finesCharged += f.amountCents;
+      const pk = periodKey(f.createdAt, bucket);
+      fineBy.set(pk, (fineBy.get(pk) ?? 0) + f.amountCents);
+    }
+    if (f.status === "paid" && f.resolvedAt && f.resolvedAt >= since) finesCollected += f.amountCents;
+    if (f.status === "waived" && f.resolvedAt && f.resolvedAt >= since) finesWaived += f.amountCents;
+    if (f.status === "open") finesOutstanding += f.amountCents;
+  }
+
+  const loanBy = new Map<string, { loans: number; late: number }>();
+  const genreCounts = new Map<string, number>();
+  const bookCounts = new Map<string, number>();
+  const memberCounts = new Map<string, number>();
+  for (const l of libLoans) {
+    const pk = periodKey(l.borrowedAt, bucket);
+    const cur = loanBy.get(pk) ?? { loans: 0, late: 0 };
+    cur.loans++;
+    if ((l.returnedAt ?? now) > l.dueAt) cur.late++;
+    loanBy.set(pk, cur);
+
+    const g = bookMap.get(l.bookId)?.genre ?? "Other";
+    genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
+    bookCounts.set(l.bookId, (bookCounts.get(l.bookId) ?? 0) + 1);
+    memberCounts.set(l.userId, (memberCounts.get(l.userId) ?? 0) + 1);
+  }
+
   // Zero-filled periods so the chart has no gaps.
-  const fineBy = new Map(fineSeries.map((f) => [f.period, f.cents]));
-  const loanBy = new Map(series.map((s) => [s.period, s]));
   const periods: { period: string; loans: number; late: number; finesCents: number }[] = [];
   const cursor = new Date(since);
   cursor.setUTCHours(0, 0, 0, 0);
   if (bucket === "month") cursor.setUTCDate(1);
   else cursor.setUTCDate(cursor.getUTCDate() - ((cursor.getUTCDay() + 6) % 7));
-  while (cursor <= new Date()) {
+  while (cursor <= now) {
     const key = cursor.toISOString().slice(0, 10);
-    periods.push({ period: key, loans: loanBy.get(key)?.loans ?? 0, late: loanBy.get(key)?.late ?? 0, finesCents: fineBy.get(key) ?? 0 });
+    periods.push({
+      period: key,
+      loans: loanBy.get(key)?.loans ?? 0,
+      late: loanBy.get(key)?.late ?? 0,
+      finesCents: fineBy.get(key) ?? 0,
+    });
     if (bucket === "month") cursor.setUTCMonth(cursor.getUTCMonth() + 1);
     else cursor.setUTCDate(cursor.getUTCDate() + 7);
   }
 
-  const active = collection.filter((c) => c.status === "active");
+  const genres = [...genreCounts.entries()]
+    .map(([genre, loans]) => ({ genre, loans }))
+    .sort((a, b) => b.loans - a.loans)
+    .slice(0, 8);
+  const topBooks = [...bookCounts.entries()]
+    .map(([id, loans]) => ({
+      id,
+      title: bookMap.get(id)?.title ?? "",
+      author: bookMap.get(id)?.author ?? "",
+      loans,
+    }))
+    .sort((a, b) => b.loans - a.loans || a.title.localeCompare(b.title))
+    .slice(0, 8);
+  const topMembers = [...memberCounts.entries()]
+    .map(([id, loans]) => {
+      const u = userMap.get(id);
+      return { id, name: u?.name ?? u?.email ?? "Member", loans };
+    })
+    .sort((a, b) => b.loans - a.loans || a.name.localeCompare(b.name))
+    .slice(0, 8);
+
+  const active = copyDocs.filter((c) => c.status === "active");
   return {
     days,
     bucket,
     since,
     summary: {
-      loans: circ.loans,
-      borrowers: circ.borrowers,
-      titlesBorrowed: circ.titles,
-      returns: returned.n,
-      lateReturns: returned.late,
-      lateRate: returned.n ? Math.round((returned.late / returned.n) * 1000) / 10 : 0,
-      avgLoanDays: returned.avgDays ?? 0,
-      newMembers: joined.n,
-      finesCharged: money.charged,
-      finesCollected: money.collected,
-      finesWaived: money.waived,
-      finesOutstanding: money.outstanding,
+      loans: libLoans.length,
+      borrowers,
+      titlesBorrowed,
+      returns: returnedLoans.length,
+      lateReturns,
+      lateRate: returnedLoans.length ? Math.round((lateReturns / returnedLoans.length) * 1000) / 10 : 0,
+      avgLoanDays,
+      newMembers,
+      finesCharged,
+      finesCollected,
+      finesWaived,
+      finesOutstanding,
     },
     periods,
     genres,
     topBooks,
     topMembers,
     collection: {
-      active: active.reduce((s, c) => s + c.n, 0),
-      lost: collection.filter((c) => c.status === "lost").reduce((s, c) => s + c.n, 0),
-      withdrawn: collection.filter((c) => c.status === "withdrawn").reduce((s, c) => s + c.n, 0),
+      active: active.length,
+      lost: copyDocs.filter((c) => c.status === "lost").length,
+      withdrawn: copyDocs.filter((c) => c.status === "withdrawn").length,
       byCondition: (["new", "good", "fair", "poor", "damaged"] as const).map((condition) => ({
         condition,
-        n: active.filter((c) => c.condition === condition).reduce((s, c) => s + c.n, 0),
+        n: active.filter((c) => c.condition === condition).length,
       })),
     },
   };
@@ -253,41 +294,51 @@ export async function getReport(libraryId: string, days: ReportRange) {
 /** Every loan started in the period, for CSV export. */
 export async function getLoanRows(libraryId: string, days: ReportRange) {
   const db = await getDb();
-  return db
-    .select({
-      borrowedAt: loans.borrowedAt,
-      dueAt: loans.dueAt,
-      returnedAt: loans.returnedAt,
-      renewals: loans.renewals,
-      title: books.title,
-      author: books.author,
-      barcode: copies.barcode,
-      member: users.name,
-      email: users.email,
-    })
-    .from(loans)
-    .innerJoin(books, eq(books.id, loans.bookId))
-    .innerJoin(copies, eq(copies.id, loans.copyId))
-    .innerJoin(users, eq(users.id, loans.userId))
-    .where(and(eq(loans.libraryId, libraryId), gte(loans.borrowedAt, new Date(Date.now() - days * DAY))))
-    .orderBy(loans.borrowedAt);
+  const docs = await db.loans
+    .find({ libraryId, borrowedAt: { $gte: new Date(Date.now() - days * DAY) } })
+    .sort({ borrowedAt: 1 })
+    .toArray();
+  if (!docs.length) return [];
+  const [bookDocs, copyDocs, userDocs] = await Promise.all([
+    db.books.find({ _id: { $in: [...new Set(docs.map((l) => l.bookId))] } }, { projection: { title: 1, author: 1 } }).toArray(),
+    db.copies.find({ _id: { $in: [...new Set(docs.map((l) => l.copyId))] } }, { projection: { barcode: 1 } }).toArray(),
+    db.users.find({ _id: { $in: [...new Set(docs.map((l) => l.userId))] } }, { projection: { name: 1, email: 1 } }).toArray(),
+  ]);
+  const bookMap = new Map(bookDocs.map((b) => [b._id, b]));
+  const copyMap = new Map(copyDocs.map((c) => [c._id, c]));
+  const userMap = new Map(userDocs.map((u) => [u._id, u]));
+  return docs.map((l) => ({
+    borrowedAt: l.borrowedAt,
+    dueAt: l.dueAt,
+    returnedAt: l.returnedAt,
+    renewals: l.renewals,
+    title: bookMap.get(l.bookId)?.title ?? "",
+    author: bookMap.get(l.bookId)?.author ?? "",
+    barcode: copyMap.get(l.copyId)?.barcode ?? "",
+    member: userMap.get(l.userId)?.name ?? null,
+    email: userMap.get(l.userId)?.email ?? "",
+  }));
 }
 
 export async function getFineRows(libraryId: string, days: ReportRange) {
   const db = await getDb();
-  return db
-    .select({
-      createdAt: fines.createdAt,
-      amountCents: fines.amountCents,
-      reason: fines.reason,
-      status: fines.status,
-      resolvedAt: fines.resolvedAt,
-      note: fines.note,
-      member: users.name,
-      email: users.email,
-    })
-    .from(fines)
-    .innerJoin(users, eq(users.id, fines.userId))
-    .where(and(eq(fines.libraryId, libraryId), gte(fines.createdAt, new Date(Date.now() - days * DAY))))
-    .orderBy(fines.createdAt);
+  const docs = await db.fines
+    .find({ libraryId, createdAt: { $gte: new Date(Date.now() - days * DAY) } })
+    .sort({ createdAt: 1 })
+    .toArray();
+  if (!docs.length) return [];
+  const userDocs = await db.users
+    .find({ _id: { $in: [...new Set(docs.map((f) => f.userId))] } }, { projection: { name: 1, email: 1 } })
+    .toArray();
+  const userMap = new Map(userDocs.map((u) => [u._id, u]));
+  return docs.map((f) => ({
+    createdAt: f.createdAt,
+    amountCents: f.amountCents,
+    reason: f.reason,
+    status: f.status,
+    resolvedAt: f.resolvedAt,
+    note: f.note,
+    member: userMap.get(f.userId)?.name ?? null,
+    email: userMap.get(f.userId)?.email ?? "",
+  }));
 }

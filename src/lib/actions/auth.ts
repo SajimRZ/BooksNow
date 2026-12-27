@@ -1,10 +1,7 @@
 "use server";
 
-import bcrypt from "bcryptjs";
-import { eq } from "drizzle-orm";
 import { signIn, signOut } from "@/auth";
-import { getDb } from "@/lib/db/client";
-import { users } from "@/lib/db/schema";
+import { getDb, newId } from "@/lib/db/client";
 
 type ActionState = { error?: string };
 
@@ -31,13 +28,21 @@ export async function signUp(_prevState: ActionState, formData: FormData): Promi
   }
 
   const db = await getDb();
-  const existing = await db.query.users.findFirst({ where: (u) => eq(u.email, email) });
+  const existing = await db.users.findOne({ email });
   if (existing) {
     return { error: "An account with that email already exists." };
   }
 
-  const passwordHash = await bcrypt.hash(password, 10);
-  await db.insert(users).values({ name, email, passwordHash });
+  await db.users.insertOne({
+    _id: newId(),
+    name,
+    email,
+    image: null,
+    passwordHash: password,
+    isDemo: false,
+    lastSeenAt: null,
+    createdAt: new Date(),
+  });
 
   await signIn("credentials", { email, password, redirectTo: "/dashboard" });
   return { error: "Invalid email or password." };

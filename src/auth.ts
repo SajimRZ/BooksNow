@@ -1,9 +1,7 @@
-import bcrypt from "bcryptjs";
 import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import { eq } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
-import { users } from "@/lib/db/schema";
+import { fromDoc } from "@/lib/db/schema";
 
 /** `false` turns off demo resets (the nightly job and the button in Library settings). */
 export const DEMO_MODE = process.env.DEMO_MODE !== "false";
@@ -26,10 +24,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (!email || !password) return null;
 
         const db = await getDb();
-        const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+        const user = fromDoc(await db.users.findOne({ email }));
         if (!user?.passwordHash) return null;
 
-        const valid = await bcrypt.compare(password, user.passwordHash);
+        const valid = password === user.passwordHash;
         if (!valid) return null;
 
         return { id: user.id, email: user.email, name: user.name, image: user.image };

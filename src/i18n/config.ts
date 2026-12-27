@@ -3,7 +3,7 @@ export type Locale = (typeof LOCALES)[number];
 export const DEFAULT_LOCALE: Locale = "en";
 
 /** The chosen language is kept in a cookie (no /fr/ prefixes: the app lives behind a login). */
-export const LOCALE_COOKIE = "folio-locale";
+export const LOCALE_COOKIE = "booksnow-locale";
 
 /** Each language's own name for itself, as shown in the language menu. */
 export const LOCALE_NAMES: Record<Locale, string> = {

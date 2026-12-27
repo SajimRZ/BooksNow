@@ -1,7 +1,5 @@
-import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { AppShell } from "@/components/shell/app-shell";
 import { getDb } from "@/lib/db/client";
-import { holds, libraries, loans, notifications } from "@/lib/db/schema";
 import { can } from "@/lib/permissions";
 import { requireUser } from "@/lib/session";
 import { getI18n } from "@/i18n/server";
@@ -15,41 +13,40 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const lib = user.library.id;
 
   // Little red counters in the sidebar: overdue loans (staff) or your own overdue + ready holds.
-  const [[overdue], [ready], recent, [{ unread }]] = await Promise.all([
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(loans)
-      .where(and(eq(loans.libraryId, lib), isNull(loans.returnedAt), lt(loans.dueAt, new Date()), staff ? undefined : eq(loans.userId, user.id))),
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(holds)
-      .where(and(eq(holds.libraryId, lib), eq(holds.status, "ready"), eq(holds.userId, user.id))),
-    db
-      .select({ n: notifications, library: libraries.name })
-      .from(notifications)
-      .innerJoin(libraries, eq(libraries.id, notifications.libraryId))
-      .where(eq(notifications.userId, user.id))
-      .orderBy(sql`${notifications.readAt} is not null`, desc(notifications.createdAt))
-      .limit(15),
-    db
-      .select({ unread: sql<number>`count(*)::int` })
-      .from(notifications)
-      .where(and(eq(notifications.userId, user.id), isNull(notifications.readAt))),
+  const [overdue, ready, recentDocs, unread] = await Promise.all([
+    db.loans.countDocuments({
+      libraryId: lib,
+      returnedAt: null,
+      dueAt: { $lt: new Date() },
+      ...(staff ? {} : { userId: user.id }),
+    }),
+    db.holds.countDocuments({ libraryId: lib, status: "ready", userId: user.id }),
+    db.notifications.find({ userId: user.id }).sort({ createdAt: -1 }).limit(30).toArray(),
+    db.notifications.countDocuments({ userId: user.id, readAt: null }),
   ]);
+
+  const sortedRecent = recentDocs
+    .sort((a, b) => Number(a.readAt !== null) - Number(b.readAt !== null) || b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, 15);
+  const libIds = [...new Set(sortedRecent.map((n) => n.libraryId))];
+  const libDocs = libIds.length
+    ? await db.libraries.find({ _id: { $in: libIds } }, { projection: { name: 1 } }).toArray()
+    : [];
+  const libNames = new Map(libDocs.map((l) => [l._id, l.name]));
 
   return (
     <AppShell
       user={user}
-      badges={{ "/loans": overdue.n + ready.n }}
+      badges={{ "/loans": overdue + ready }}
       notifications={{
         unread,
-        items: recent.map(({ n, library }) => ({
-          id: n.id,
+        items: sortedRecent.map((n) => ({
+          id: n._id,
           kind: n.kind,
           title: renderStored(i18n, n.i18n?.title, n.title),
           body: renderStored(i18n, n.i18n?.body, n.body),
           href: n.href,
-          library,
+          library: libNames.get(n.libraryId) ?? "",
           libraryId: n.libraryId,
           read: Boolean(n.readAt),
           createdAt: n.createdAt.toISOString(),

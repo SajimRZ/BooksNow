@@ -1,4 +1,4 @@
-# Folio · Mini Library Management System
+# BooksNow · Mini Library Management System
 
 [![CI](https://github.com/DanAsad/folio-library/actions/workflows/ci.yml/badge.svg)](https://github.com/DanAsad/folio-library/actions/workflows/ci.yml)
 

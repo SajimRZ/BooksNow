@@ -8,7 +8,7 @@ export function Logo({ className, href = "/dashboard" }: { className?: string; h
       <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
         <LibraryBig className="size-4.5" />
       </span>
-      <span className="font-heading text-xl font-semibold tracking-tight">Folio</span>
+      <span className="font-heading text-xl font-semibold tracking-tight">BooksNow</span>
     </Link>
   );
 }

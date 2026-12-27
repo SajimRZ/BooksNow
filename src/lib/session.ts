@@ -2,10 +2,9 @@ import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { asc, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { getDb } from "@/lib/db/client";
-import { libraries, memberships, users, type Library, type Role } from "@/lib/db/schema";
+import { fromDoc, type Library, type Role } from "@/lib/db/schema";
 import { can, type Permission } from "@/lib/permissions";
 import { LIBRARY_COOKIE } from "@/lib/tenancy";
 import { AppError } from "@/lib/errors";
@@ -26,12 +25,17 @@ export type CurrentUser = {
 
 async function loadMemberships(userId: string) {
   const db = await getDb();
-  return db
-    .select({ role: memberships.role, library: libraries })
-    .from(memberships)
-    .innerJoin(libraries, eq(libraries.id, memberships.libraryId))
-    .where(eq(memberships.userId, userId))
-    .orderBy(asc(libraries.createdAt));
+  const docs = await db.memberships.find({ userId }).toArray();
+  if (!docs.length) return [];
+  const libDocs = await db.libraries
+    .find({ _id: { $in: docs.map((m) => m.libraryId) } })
+    .sort({ createdAt: 1 })
+    .toArray();
+  const roleByLib = new Map(docs.map((m) => [m.libraryId, m.role]));
+  return libDocs.map((l) => ({
+    role: roleByLib.get(l._id)!,
+    library: fromDoc(l),
+  }));
 }
 
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
@@ -39,7 +43,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const uid = session?.user?.id;
   if (!uid) return null;
   const db = await getDb();
-  const account = await db.query.users.findFirst({ where: eq(users.id, uid) });
+  const account = fromDoc(await db.users.findOne({ _id: uid }));
   if (!account) return null;
 
   const rows = await loadMemberships(uid);

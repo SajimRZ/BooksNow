@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { differenceInCalendarDays } from "date-fns";
 import { BookMarked, Clock, History, Receipt } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { BookCover } from "@/components/book-cover";
 import { EmptyState, PageHeader } from "@/components/books/bits";
 import { getDb } from "@/lib/db/client";
-import { fines, holds, loans } from "@/lib/db/schema";
+import { fromDoc } from "@/lib/db/schema";
 import { can } from "@/lib/permissions";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -49,30 +48,47 @@ export default async function LoansPage({ searchParams }: PageProps<"/loans">) {
   const i18n = await getI18n();
   const { t, rich, money, date } = i18n;
 
-  const [myLoans, myHolds, myHistory, myFines] = await Promise.all([
-    db.query.loans.findMany({
-      where: and(eq(loans.libraryId, lib.id), eq(loans.userId, user.id), isNull(loans.returnedAt)),
-      with: { book: true, copy: { columns: { barcode: true } } },
-      orderBy: asc(loans.dueAt),
-    }),
-    db.query.holds.findMany({
-      where: and(eq(holds.libraryId, lib.id), eq(holds.userId, user.id), inArray(holds.status, ["waiting", "ready"])),
-      with: { book: true },
-      orderBy: asc(holds.createdAt),
-    }),
-    db.query.loans.findMany({
-      where: and(eq(loans.libraryId, lib.id), eq(loans.userId, user.id), isNotNull(loans.returnedAt)),
-      with: { book: true },
-      orderBy: desc(loans.returnedAt),
-      limit: 12,
-    }),
-    db.query.fines.findMany({
-      where: and(eq(fines.libraryId, lib.id), eq(fines.userId, user.id)),
-      with: { loan: { with: { book: { columns: { title: true } } } } },
-      orderBy: [sql`case when ${fines.status} = 'open' then 0 else 1 end`, desc(fines.createdAt)],
-      limit: 10,
-    }),
+  const [myLoanDocs, myHoldDocs, myHistoryDocs, myFineDocs] = await Promise.all([
+    db.loans.find({ libraryId: lib.id, userId: user.id, returnedAt: null }).sort({ dueAt: 1 }).toArray(),
+    db.holds.find({ libraryId: lib.id, userId: user.id, status: { $in: ["waiting", "ready"] } }).sort({ createdAt: 1 }).toArray(),
+    db.loans.find({ libraryId: lib.id, userId: user.id, returnedAt: { $ne: null } }).sort({ returnedAt: -1 }).limit(12).toArray(),
+    db.fines.find({ libraryId: lib.id, userId: user.id }).sort({ createdAt: -1 }).limit(50).toArray(),
   ]);
+  const sortedMyFineDocs = myFineDocs
+    .sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, 10);
+  const myFineLoanIds = sortedMyFineDocs.map((f) => f.loanId).filter((id): id is string => Boolean(id));
+  const myFineLoanDocs = myFineLoanIds.length ? await db.loans.find({ _id: { $in: myFineLoanIds } }).toArray() : [];
+  const myFineLoanMap = new Map(myFineLoanDocs.map((l) => [l._id, l]));
+  const myBookIds = [
+    ...new Set([
+      ...myLoanDocs.map((l) => l.bookId),
+      ...myHoldDocs.map((h) => h.bookId),
+      ...myHistoryDocs.map((l) => l.bookId),
+      ...myFineLoanDocs.map((l) => l.bookId),
+    ]),
+  ];
+  const myCopyIds = [...new Set(myLoanDocs.map((l) => l.copyId))];
+  const [myBookDocs, myCopyDocs] = await Promise.all([
+    myBookIds.length ? db.books.find({ _id: { $in: myBookIds } }).toArray() : Promise.resolve([]),
+    myCopyIds.length ? db.copies.find({ _id: { $in: myCopyIds } }, { projection: { barcode: 1 } }).toArray() : Promise.resolve([]),
+  ]);
+  const myBookMap = new Map(myBookDocs.map((b) => [b._id, fromDoc(b)]));
+  const myCopyMap = new Map(myCopyDocs.map((c) => [c._id, { barcode: c.barcode }]));
+  const myLoans = myLoanDocs
+    .map((l) => ({ ...fromDoc(l), book: myBookMap.get(l.bookId)!, copy: myCopyMap.get(l.copyId) ?? { barcode: "" } }))
+    .filter((l) => Boolean(l.book));
+  const myHolds = myHoldDocs
+    .map((h) => ({ ...fromDoc(h), book: myBookMap.get(h.bookId)! }))
+    .filter((h) => Boolean(h.book));
+  const myHistory = myHistoryDocs
+    .map((l) => ({ ...fromDoc(l), book: myBookMap.get(l.bookId)! }))
+    .filter((l) => Boolean(l.book));
+  const myFines = sortedMyFineDocs.map((f) => {
+    const fl = f.loanId ? myFineLoanMap.get(f.loanId) : undefined;
+    const fb = fl ? myBookMap.get(fl.bookId) : undefined;
+    return { ...fromDoc(f), loan: fl && fb ? { ...fromDoc(fl), book: { title: fb.title } } : null };
+  });
 
   const tabs = staff && (
     <div className="flex rounded-lg border bg-card p-1 text-sm">
@@ -92,18 +108,42 @@ export default async function LoansPage({ searchParams }: PageProps<"/loans">) {
   );
 
   if (view === "desk") {
-    const [active, queue] = await Promise.all([
-      db.query.loans.findMany({
-        where: and(eq(loans.libraryId, lib.id), isNull(loans.returnedAt), overdueOnly ? lt(loans.dueAt, new Date()) : undefined),
-        with: { book: true, user: true, copy: { columns: { barcode: true } } },
-        orderBy: asc(loans.dueAt),
-      }),
-      db.query.holds.findMany({
-        where: and(eq(holds.libraryId, lib.id), inArray(holds.status, ["waiting", "ready"])),
-        with: { book: true, user: true },
-        orderBy: asc(holds.createdAt),
-      }),
+    const [activeDocs, queueDocs] = await Promise.all([
+      db.loans
+        .find({ libraryId: lib.id, returnedAt: null, ...(overdueOnly ? { dueAt: { $lt: new Date() } } : {}) })
+        .sort({ dueAt: 1 })
+        .toArray(),
+      db.holds
+        .find({ libraryId: lib.id, status: { $in: ["waiting", "ready"] } })
+        .sort({ createdAt: 1 })
+        .toArray(),
     ]);
+    const dBookIds = [...new Set([...activeDocs.map((l) => l.bookId), ...queueDocs.map((h) => h.bookId)])];
+    const dUserIds = [...new Set([...activeDocs.map((l) => l.userId), ...queueDocs.map((h) => h.userId)])];
+    const dCopyIds = [...new Set(activeDocs.map((l) => l.copyId))];
+    const [dBookDocs, dUserDocs, dCopyDocs] = await Promise.all([
+      dBookIds.length ? db.books.find({ _id: { $in: dBookIds } }).toArray() : Promise.resolve([]),
+      dUserIds.length ? db.users.find({ _id: { $in: dUserIds } }).toArray() : Promise.resolve([]),
+      dCopyIds.length ? db.copies.find({ _id: { $in: dCopyIds } }, { projection: { barcode: 1 } }).toArray() : Promise.resolve([]),
+    ]);
+    const dBookMap = new Map(dBookDocs.map((b) => [b._id, fromDoc(b)]));
+    const dUserMap = new Map(dUserDocs.map((u) => [u._id, fromDoc(u)]));
+    const dCopyMap = new Map(dCopyDocs.map((c) => [c._id, { barcode: c.barcode }]));
+    const active = activeDocs
+      .map((l) => ({
+        ...fromDoc(l),
+        book: dBookMap.get(l.bookId)!,
+        user: dUserMap.get(l.userId)!,
+        copy: dCopyMap.get(l.copyId) ?? { barcode: "" },
+      }))
+      .filter((l) => Boolean(l.book && l.user));
+    const queue = queueDocs
+      .map((h) => ({
+        ...fromDoc(h),
+        book: dBookMap.get(h.bookId)!,
+        user: dUserMap.get(h.userId)!,
+      }))
+      .filter((h) => Boolean(h.book && h.user));
     const overdueCount = active.filter((l) => l.dueAt < new Date()).length;
 
     return (

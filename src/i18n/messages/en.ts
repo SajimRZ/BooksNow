@@ -512,7 +512,7 @@ export const en = {
     seeAll: "See all",
     newArrivals: "New arrivals",
     askTitle: "Not sure what to read next?",
-    askBody: "Ask Folio, our AI librarian. It knows every book on our shelves and what's available right now.",
+    askBody: "Ask BooksNow, our AI librarian. It knows every book on our shelves and what's available right now.",
   },
   picks: {
     title: "Picked for you",
@@ -528,7 +528,7 @@ export const en = {
     weekOf: "Week of {date}",
   },
   assistant: {
-    subtitle: "Recommendations and answers from Folio, who knows every book on our shelves.",
+    subtitle: "Recommendations and answers from BooksNow, who knows every book on our shelves.",
     newChat: "New chat",
     hello: "Hi {name}, what are you in the mood to read?",
     intro: "I can only recommend books we actually have, and I'll tell you if they're on the shelf.",
@@ -580,7 +580,7 @@ export const en = {
     noReviews: "No written reviews yet.",
   },
   meta: {
-    title: "Folio · Mini Library",
+    title: "BooksNow · Mini Library",
     description: "A small, friendly library management system with AI-powered search and recommendations.",
   },
   notFound: {
@@ -590,7 +590,7 @@ export const en = {
   },
   login: {
     metaTitle: "Sign in",
-    welcome: "Welcome to Folio",
+    welcome: "Welcome to BooksNow",
     signIn: "Sign in",
     email: "Email",
     password: "Password",

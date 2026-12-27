@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { ShieldCheck } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -7,7 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { PageHeader } from "@/components/books/bits";
 import { initials } from "@/lib/format";
 import { getDb } from "@/lib/db/client";
-import { fines, memberships, users } from "@/lib/db/schema";
+import { fromDoc } from "@/lib/db/schema";
 import { can, PERMISSIONS } from "@/lib/permissions";
 import { requirePermissionPage } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -29,37 +28,70 @@ export default async function MembersPage() {
   const { t, money, date } = await getI18n();
   const m = (cents: number) => money(cents, lib.currency);
 
-  // Fully qualified on purpose (see the note in lib/library.ts), and scoped to this library.
-  const activeSql = sql<number>`(select count(*)::int from loans l where l.user_id = "users"."id" and l.library_id = ${lib.id} and l.returned_at is null)`;
-  const overdueSql = sql<number>`(select count(*)::int from loans l where l.user_id = "users"."id" and l.library_id = ${lib.id} and l.returned_at is null and l.due_at < now())`;
-  const totalSql = sql<number>`(select count(*)::int from loans l where l.user_id = "users"."id" and l.library_id = ${lib.id})`;
-  const owedSql = sql<number>`(select coalesce(sum(f.amount_cents), 0)::int from fines f where f.user_id = "users"."id" and f.library_id = ${lib.id} and f.status = 'open')`;
-
-  const [rows, openFines] = await Promise.all([
-    db
-      .select({
-        id: users.id,
-        name: users.name,
-        email: users.email,
-        image: users.image,
-        role: memberships.role,
-        isDemo: users.isDemo,
-        joinedAt: memberships.createdAt,
-        active: activeSql,
-        overdue: overdueSql,
-        total: totalSql,
-        owed: owedSql,
-      })
-      .from(memberships)
-      .innerJoin(users, eq(users.id, memberships.userId))
-      .where(eq(memberships.libraryId, lib.id))
-      .orderBy(sql`case ${memberships.role} when 'admin' then 0 when 'librarian' then 1 else 2 end`, asc(users.name)),
-    db.query.fines.findMany({
-      where: and(eq(fines.libraryId, lib.id), eq(fines.status, "open")),
-      with: { user: { columns: { name: true, email: true } }, loan: { with: { book: { columns: { id: true, title: true } } } } },
-      orderBy: desc(fines.createdAt),
-    }),
+  const now = new Date();
+  const [memberDocs, loanDocs, openFineDocs] = await Promise.all([
+    db.memberships.find({ libraryId: lib.id }).toArray(),
+    db.loans.find({ libraryId: lib.id }, { projection: { userId: 1, bookId: 1, returnedAt: 1, dueAt: 1 } }).toArray(),
+    db.fines.find({ libraryId: lib.id, status: "open" }).sort({ createdAt: -1 }).toArray(),
   ]);
+  const userIds = [...new Set([...memberDocs.map((m) => m.userId), ...openFineDocs.map((f) => f.userId)])];
+  const fineLoanIds = openFineDocs.map((f) => f.loanId).filter((id): id is string => Boolean(id));
+  const [userDocs, fineLoanDocs] = await Promise.all([
+    userIds.length ? db.users.find({ _id: { $in: userIds } }).toArray() : Promise.resolve([]),
+    fineLoanIds.length ? db.loans.find({ _id: { $in: fineLoanIds } }, { projection: { bookId: 1 } }).toArray() : Promise.resolve([]),
+  ]);
+  const fineBookIds = [...new Set(fineLoanDocs.map((l) => l.bookId))];
+  const fineBookDocs = fineBookIds.length ? await db.books.find({ _id: { $in: fineBookIds } }, { projection: { title: 1 } }).toArray() : [];
+
+  const userMap = new Map(userDocs.map((u) => [u._id, u]));
+  const fineLoanMap = new Map(fineLoanDocs.map((l) => [l._id, l]));
+  const fineBookMap = new Map(fineBookDocs.map((b) => [b._id, { id: b._id, title: b.title }]));
+
+  const activeCount = new Map<string, number>();
+  const overdueCount = new Map<string, number>();
+  const totalCount = new Map<string, number>();
+  for (const l of loanDocs) {
+    totalCount.set(l.userId, (totalCount.get(l.userId) ?? 0) + 1);
+    if (!l.returnedAt) {
+      activeCount.set(l.userId, (activeCount.get(l.userId) ?? 0) + 1);
+      if (l.dueAt < now) overdueCount.set(l.userId, (overdueCount.get(l.userId) ?? 0) + 1);
+    }
+  }
+  const owedByUser = new Map<string, number>();
+  for (const f of openFineDocs) owedByUser.set(f.userId, (owedByUser.get(f.userId) ?? 0) + f.amountCents);
+
+  const roleOrder = { admin: 0, librarian: 1, member: 2 } as const;
+  const rows = memberDocs
+    .map((m) => {
+      const u = userMap.get(m.userId);
+      if (!u) return null;
+      return {
+        id: u._id,
+        name: u.name,
+        email: u.email,
+        image: u.image,
+        role: m.role,
+        isDemo: u.isDemo,
+        joinedAt: m.createdAt,
+        active: activeCount.get(u._id) ?? 0,
+        overdue: overdueCount.get(u._id) ?? 0,
+        total: totalCount.get(u._id) ?? 0,
+        owed: owedByUser.get(u._id) ?? 0,
+      };
+    })
+    .filter((r): r is NonNullable<typeof r> => r !== null)
+    .sort((a, b) => roleOrder[a.role] - roleOrder[b.role] || (a.name ?? a.email).localeCompare(b.name ?? b.email));
+
+  const openFines = openFineDocs.map((f) => {
+    const u = userMap.get(f.userId);
+    const fl = f.loanId ? fineLoanMap.get(f.loanId) : undefined;
+    const fb = fl ? fineBookMap.get(fl.bookId) : undefined;
+    return {
+      ...fromDoc(f),
+      user: { name: u?.name ?? null, email: u?.email ?? "" },
+      loan: fb ? { book: fb } : null,
+    };
+  });
   const totalOwed = openFines.reduce((s, f) => s + f.amountCents, 0);
 
   return (

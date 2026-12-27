@@ -1,18 +1,19 @@
-import { asc, sql } from "drizzle-orm";
-import type { DB } from "./client";
+import { newId, type DB } from "./client";
 import {
-  activity,
-  books,
-  copies,
-  fines,
-  holds,
-  libraries,
-  loans,
-  memberships,
-  reviews,
-  users,
+  LIBRARY_DEFAULTS,
+  fromDoc,
+  type Activity,
+  type Book,
+  type Copy,
   type CopyCondition,
+  type Fine,
+  type Hold,
+  type Library,
+  type Loan,
+  type MongoDoc,
+  type Review,
   type Role,
+  type User,
 } from "./schema";
 import { SEED_BOOKS } from "./seed-books";
 import metadata from "./seed-metadata.json";
@@ -35,15 +36,16 @@ export const DEMO_USERS: { email: string; name: string }[] = [
   { email: "aisha@example.com", name: "Aisha Khan" },
 ];
 
-const LIBRARIES = [
+const LIBRARIES: Omit<MongoDoc<Library>, "_id" | "createdAt">[] = [
   {
+    ...LIBRARY_DEFAULTS,
     slug: "central",
-    name: "Folio Central Library",
+    name: "BooksNow Central Library",
     code: "CEN",
     tagline: "The main branch, downtown",
-    // Defaults: 14-day loans, 5 books, 2 renewals, $0.25/day, capped at $10, blocked from $5.
   },
   {
+    ...LIBRARY_DEFAULTS,
     slug: "riverside",
     name: "Riverside Community Library",
     code: "RIV",
@@ -58,7 +60,7 @@ const LIBRARIES = [
     lostItemFeeCents: 1500,
     blockAtCents: 1000,
   },
-] satisfies (typeof libraries.$inferInsert)[];
+];
 
 const MEMBERSHIPS: [library: string, email: string, role: Role][] = [
   ["central", "admin@example.com", "admin"],
@@ -142,8 +144,19 @@ const DAY = 24 * 60 * 60 * 1000;
  * Wipes all library data and every account, so the seed starts from a clean slate.
  */
 export async function resetLibraryData(db: DB) {
-  await db.execute(sql`TRUNCATE libraries, memberships, books, copies, loans, holds, fines, notifications, reviews, activity RESTART IDENTITY CASCADE`);
-  await db.execute(sql`DELETE FROM users`);
+  await Promise.all([
+    db.libraries.deleteMany({}),
+    db.memberships.deleteMany({}),
+    db.books.deleteMany({}),
+    db.copies.deleteMany({}),
+    db.loans.deleteMany({}),
+    db.holds.deleteMany({}),
+    db.fines.deleteMany({}),
+    db.notifications.deleteMany({}),
+    db.reviews.deleteMany({}),
+    db.activity.deleteMany({}),
+    db.users.deleteMany({}),
+  ]);
 }
 
 export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) {
@@ -154,34 +167,61 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   const now = Date.now();
 
   // --- Libraries and people
-  await db.insert(libraries).values(LIBRARIES).onConflictDoNothing();
-  const libs = await db.select().from(libraries).orderBy(asc(libraries.createdAt));
-  const lib = Object.fromEntries(LIBRARIES.map((l) => [l.slug, libs.find((x) => x.slug === l.slug)!])) as Record<"central" | "riverside", (typeof libs)[number]>;
+  for (const l of LIBRARIES) {
+    await db.libraries.updateOne(
+      { slug: l.slug },
+      { $setOnInsert: { _id: newId(), ...l, createdAt: new Date(now - (l.slug === "central" ? 400 : 300) * DAY) } },
+      { upsert: true },
+    );
+  }
+  const libs = (await db.libraries.find({}).sort({ createdAt: 1 }).toArray()).map((l) => fromDoc(l));
+  const lib = Object.fromEntries(LIBRARIES.map((l) => [l.slug, libs.find((x) => x.slug === l.slug)!])) as Record<"central" | "riverside", Library>;
   // Keep a stable order so Central is the default library.
-  await db.update(libraries).set({ createdAt: new Date(now - 400 * DAY) }).where(sql`${libraries.slug} = 'central'`);
-  await db.update(libraries).set({ createdAt: new Date(now - 300 * DAY) }).where(sql`${libraries.slug} = 'riverside'`);
+  await db.libraries.updateOne({ slug: "central" }, { $set: { createdAt: new Date(now - 400 * DAY) } });
+  await db.libraries.updateOne({ slug: "riverside" }, { $set: { createdAt: new Date(now - 300 * DAY) } });
 
-  await db
-    .insert(users)
-    .values(DEMO_USERS.map((u) => ({ ...u })))
-    .onConflictDoNothing();
-  const people = await db.query.users.findMany({
-    where: (u, { inArray }) => inArray(u.email, DEMO_USERS.map((d) => d.email)),
-  });
+  for (const u of DEMO_USERS) {
+    await db.users.updateOne(
+      { email: u.email },
+      {
+        $setOnInsert: {
+          _id: newId(),
+          email: u.email,
+          name: u.name,
+          image: null,
+          passwordHash: null,
+          isDemo: false,
+          lastSeenAt: null,
+          createdAt: new Date(now),
+        },
+      },
+      { upsert: true },
+    );
+  }
+  const people: User[] = (
+    await db.users.find({ email: { $in: DEMO_USERS.map((d) => d.email) } }).toArray()
+  ).map((u) => fromDoc(u));
   const byEmail = new Map(people.map((u) => [u.email, u]));
   const user = (email: string) => byEmail.get(email)!;
-  await db
-    .insert(memberships)
-    .values(
-      MEMBERSHIPS.map(([slug, email, role], i) => ({
-        libraryId: lib[slug as "central"].id,
-        userId: user(email).id,
-        role,
-        // Staggered join dates so reports show members joining over time.
-        createdAt: new Date(now - (role === "member" ? [210, 140, 75, 44, 21, 9][i % 6] : 300) * DAY),
-      })),
-    )
-    .onConflictDoNothing();
+
+  for (const [i, [slug, email, role]] of MEMBERSHIPS.entries()) {
+    const libraryId = lib[slug as "central"].id;
+    const userId = user(email).id;
+    await db.memberships.updateOne(
+      { libraryId, userId },
+      {
+        $setOnInsert: {
+          _id: newId(),
+          libraryId,
+          userId,
+          role,
+          // Staggered join dates so reports show members joining over time.
+          createdAt: new Date(now - (role === "member" ? [210, 140, 75, 44, 21, 9][i % 6] : 300) * DAY),
+        },
+      },
+      { upsert: true },
+    );
+  }
   const membersOf = (slug: string) => MEMBERSHIPS.filter(([s, , r]) => s === slug && r === "member").map(([, e]) => user(e));
 
   // --- Catalogues and physical copies
@@ -192,11 +232,13 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   async function stock(slug: "central" | "riverside", titles: string[], copiesFor: (title: string, original: number) => number, librarianEmail: string) {
     const library = lib[slug];
     const shelfCounter: Record<string, number> = {};
-    const rows = SEED_BOOKS.filter((b) => titles.includes(b.title)).map((b) => {
+    const rows: MongoDoc<Book>[] = SEED_BOOKS.filter((b) => titles.includes(b.title)).map((b) => {
       const m = META[b.title] ?? {};
       const code = GENRE_SHELF[b.genre] ?? "GN";
       shelfCounter[code] = (shelfCounter[code] ?? 0) + 1;
+      const createdAt = new Date(now - (slug === "central" ? 200 : 150) * DAY);
       return {
+        _id: newId(),
         libraryId: library.id,
         title: b.title,
         author: b.author,
@@ -208,25 +250,37 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
         coverUrl: m.coverUrl ?? null,
         pages: m.pages ?? null,
         publisher: m.publisher ?? null,
+        language: "English",
         location: `${code}-${String(shelfCounter[code]).padStart(2, "0")}`,
         createdById: user(librarianEmail).id,
-        createdAt: new Date(now - (slug === "central" ? 200 : 150) * DAY),
-        updatedAt: new Date(now - (slug === "central" ? 200 : 150) * DAY),
+        createdAt,
+        updatedAt: createdAt,
       };
     });
-    const inserted = await db.insert(books).values(rows).returning();
+    await db.books.insertMany(rows);
+    const inserted = rows.map((b) => fromDoc(b));
     let n = 0;
-    const copyRows: (typeof copies.$inferInsert)[] = [];
+    const copyRows: MongoDoc<Copy>[] = [];
     for (const b of inserted) {
       const original = SEED_BOOKS.find((s) => s.title === b.title)!.copies;
       for (let i = 0; i < copiesFor(b.title, original); i++) {
         n++;
-        copyRows.push({ bookId: b.id, barcode: `${library.code}-${String(n).padStart(5, "0")}`, condition: conditionFor(), acquiredAt: b.createdAt });
+        copyRows.push({
+          _id: newId(),
+          bookId: b.id,
+          barcode: `${library.code}-${String(n).padStart(5, "0")}`,
+          condition: conditionFor(),
+          status: "active",
+          note: null,
+          acquiredAt: b.createdAt,
+          createdAt: b.createdAt,
+        });
       }
     }
-    const insertedCopies = await db.insert(copies).values(copyRows).returning();
+    await db.copies.insertMany(copyRows);
+    const insertedCopies = copyRows.map((c) => fromDoc(c));
     const byTitle = new Map(inserted.map((b) => [b.title, b]));
-    const copiesByBook = new Map<string, (typeof insertedCopies)[number][]>();
+    const copiesByBook = new Map<string, Copy[]>();
     for (const c of insertedCopies) copiesByBook.set(c.bookId, [...(copiesByBook.get(c.bookId) ?? []), c]);
     return { library, books: inserted, byTitle, copiesByBook, nextBarcode: n + 1 };
   }
@@ -235,20 +289,36 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   const riverside = await stock("riverside", RIVERSIDE_TITLES, (t) => (["The Hobbit", "Dune", "Atomic Habits"].includes(t) ? 2 : 1), "noah@example.com");
 
   // A worn-out copy that was withdrawn, and one that went missing (with a paid lost-item fee).
-  const extraCopies = await db
-    .insert(copies)
-    .values([
-      { bookId: central.byTitle.get("The Hobbit")!.id, barcode: `CEN-${String(central.nextBarcode).padStart(5, "0")}`, condition: "damaged", status: "withdrawn", note: "Water damage, spine split", acquiredAt: new Date(now - 380 * DAY) },
-      { bookId: central.byTitle.get("The Great Gatsby")!.id, barcode: `CEN-${String(central.nextBarcode + 1).padStart(5, "0")}`, condition: "good", status: "lost", note: "Never returned", acquiredAt: new Date(now - 380 * DAY) },
-    ])
-    .returning();
+  const extraCopyDocs: MongoDoc<Copy>[] = [
+    {
+      _id: newId(),
+      bookId: central.byTitle.get("The Hobbit")!.id,
+      barcode: `CEN-${String(central.nextBarcode).padStart(5, "0")}`,
+      condition: "damaged",
+      status: "withdrawn",
+      note: "Water damage, spine split",
+      acquiredAt: new Date(now - 380 * DAY),
+      createdAt: new Date(now - 380 * DAY),
+    },
+    {
+      _id: newId(),
+      bookId: central.byTitle.get("The Great Gatsby")!.id,
+      barcode: `CEN-${String(central.nextBarcode + 1).padStart(5, "0")}`,
+      condition: "good",
+      status: "lost",
+      note: "Never returned",
+      acquiredAt: new Date(now - 380 * DAY),
+      createdAt: new Date(now - 380 * DAY),
+    },
+  ];
+  await db.copies.insertMany(extraCopyDocs);
+  const extraCopies = extraCopyDocs.map((c) => fromDoc(c));
 
   // --- Loans
-  type LoanRow = typeof loans.$inferInsert;
-  const allLoans: LoanRow[] = [];
+  const allLoans: MongoDoc<Loan>[] = [];
   const cursor = new Map<string, number>(); // round-robin copy assignment for history
 
-  function history(stocked: typeof central, members: typeof people, count: number, popular: string[], loanDays: number, issuer: string) {
+  function history(stocked: typeof central, members: User[], count: number, popular: string[], loanDays: number, issuer: string) {
     for (let i = 0; i < count; i++) {
       const book = rand() < 0.45 ? stocked.byTitle.get(pick(popular))! : pick(stocked.books);
       const bookCopies = stocked.copiesByBook.get(book.id)!;
@@ -258,6 +328,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
       // Most readers bring books back in time; roughly one in six is late.
       const keptDays = rand() < 0.16 ? loanDays + 1 + Math.floor(rand() * 9) : 2 + Math.floor(rand() * (loanDays - 2));
       allLoans.push({
+        _id: newId(),
         libraryId: stocked.library.id,
         bookId: book.id,
         copyId: bookCopies[idx % bookCopies.length].id,
@@ -266,6 +337,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
         borrowedAt: new Date(borrowedAt),
         dueAt: new Date(borrowedAt + loanDays * DAY),
         returnedAt: new Date(borrowedAt + keptDays * DAY),
+        renewals: 0,
       });
     }
   }
@@ -282,6 +354,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     taken.set(book.id, i + 1);
     const borrowedAt = now - daysAgo * DAY;
     allLoans.push({
+      _id: newId(),
       libraryId: stocked.library.id,
       bookId: book.id,
       copyId: bookCopies[i].id,
@@ -290,6 +363,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
       borrowedAt: new Date(borrowedAt),
       dueAt: new Date(borrowedAt + loanDays * DAY),
       returnedAt: null,
+      renewals: 0,
     });
   }
   const centralNow: [string, string, number][] = [
@@ -317,6 +391,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   // The lost Gatsby copy: a loan closed as lost.
   const lostLoanStart = now - 70 * DAY;
   allLoans.push({
+    _id: newId(),
     libraryId: central.library.id,
     bookId: central.byTitle.get("The Great Gatsby")!.id,
     copyId: extraCopies[1].id,
@@ -325,12 +400,14 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     borrowedAt: new Date(lostLoanStart),
     dueAt: new Date(lostLoanStart + 14 * DAY),
     returnedAt: new Date(lostLoanStart + 40 * DAY),
+    renewals: 0,
   });
 
-  const insertedLoans = await db.insert(loans).values(allLoans).returning();
+  await db.loans.insertMany(allLoans);
+  const insertedLoans = allLoans.map((l) => fromDoc(l));
 
   // --- Fines: charge late returns by each library's rules. Older ones are settled.
-  const fineRows: (typeof fines.$inferInsert)[] = [];
+  const fineRows: MongoDoc<Fine>[] = [];
   const libById = new Map(libs.map((l) => [l.id, l]));
   const staffOf = (libraryId: string) => user(libraryId === central.library.id ? "librarian@example.com" : "noah@example.com").id;
   for (const l of insertedLoans) {
@@ -338,9 +415,9 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     const amount = overdueFineCents(libById.get(l.libraryId)!, l.dueAt, l.returnedAt);
     if (!amount) continue;
     const ageDays = (now - l.returnedAt.getTime()) / DAY;
-    // Anything older than two weeks has been settled; only recent late returns are still owed.
     const status = ageDays > 14 ? (rand() < 0.15 ? "waived" : "paid") : "open";
     fineRows.push({
+      _id: newId(),
       libraryId: l.libraryId,
       userId: l.userId,
       loanId: l.id,
@@ -356,6 +433,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   const lostLoan = insertedLoans.find((l) => l.copyId === extraCopies[1].id)!;
   fineRows.push(
     {
+      _id: newId(),
       libraryId: central.library.id,
       userId: user("tom@example.com").id,
       loanId: lostLoan.id,
@@ -368,36 +446,98 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
       resolvedById: user("librarian@example.com").id,
     },
     // Priya owes enough to be blocked at Central ($5 limit) until she pays.
-    { libraryId: central.library.id, userId: user("priya@example.com").id, amountCents: 350, reason: "damaged", status: "open", note: "Coffee stain across several pages", createdAt: new Date(now - 6 * DAY) },
-    { libraryId: central.library.id, userId: user("priya@example.com").id, amountCents: 225, reason: "overdue", status: "open", createdAt: new Date(now - 12 * DAY) },
+    {
+      _id: newId(),
+      libraryId: central.library.id,
+      userId: user("priya@example.com").id,
+      loanId: null,
+      amountCents: 350,
+      reason: "damaged",
+      status: "open",
+      note: "Coffee stain across several pages",
+      resolvedAt: null,
+      resolvedById: null,
+      createdAt: new Date(now - 6 * DAY),
+    },
+    {
+      _id: newId(),
+      libraryId: central.library.id,
+      userId: user("priya@example.com").id,
+      loanId: null,
+      amountCents: 225,
+      reason: "overdue",
+      status: "open",
+      note: null,
+      resolvedAt: null,
+      resolvedById: null,
+      createdAt: new Date(now - 12 * DAY),
+    },
     // Jordan has a small open fine: shown, but below the blocking limit.
-    { libraryId: central.library.id, userId: user("member@example.com").id, amountCents: 150, reason: "overdue", status: "open", createdAt: new Date(now - 20 * DAY) },
+    {
+      _id: newId(),
+      libraryId: central.library.id,
+      userId: user("member@example.com").id,
+      loanId: null,
+      amountCents: 150,
+      reason: "overdue",
+      status: "open",
+      note: null,
+      resolvedAt: null,
+      resolvedById: null,
+      createdAt: new Date(now - 20 * DAY),
+    },
   );
-  await db.insert(fines).values(fineRows);
+  await db.fines.insertMany(fineRows);
 
   // --- Waitlists
   const phm = central.byTitle.get("Project Hail Mary")!;
   const hobbitRiv = riverside.byTitle.get("The Hobbit")!;
-  await db.insert(holds).values([
-    { libraryId: central.library.id, bookId: phm.id, userId: user("maria@example.com").id, status: "waiting", createdAt: new Date(now - 3 * DAY) },
-    { libraryId: central.library.id, bookId: phm.id, userId: user("member@example.com").id, status: "waiting", createdAt: new Date(now - 1 * DAY) },
-  ]);
-  // At Riverside a copy of The Hobbit is waiting on the reserve shelf for Jordan.
-  const [ready] = await db
-    .insert(holds)
-    .values({
+  const readyDoc: MongoDoc<Hold> = {
+    _id: newId(),
+    libraryId: riverside.library.id,
+    bookId: hobbitRiv.id,
+    userId: user("member@example.com").id,
+    status: "ready",
+    readyAt: new Date(now - 1 * DAY),
+    expiresAt: new Date(now + (lib.riverside.holdPickupDays - 1) * DAY),
+    createdAt: new Date(now - 9 * DAY),
+  };
+  await db.holds.insertMany([
+    {
+      _id: newId(),
+      libraryId: central.library.id,
+      bookId: phm.id,
+      userId: user("maria@example.com").id,
+      status: "waiting",
+      readyAt: null,
+      expiresAt: null,
+      createdAt: new Date(now - 3 * DAY),
+    },
+    {
+      _id: newId(),
+      libraryId: central.library.id,
+      bookId: phm.id,
+      userId: user("member@example.com").id,
+      status: "waiting",
+      readyAt: null,
+      expiresAt: null,
+      createdAt: new Date(now - 1 * DAY),
+    },
+    readyDoc,
+    {
+      _id: newId(),
       libraryId: riverside.library.id,
       bookId: hobbitRiv.id,
-      userId: user("member@example.com").id,
-      status: "ready",
-      readyAt: new Date(now - 1 * DAY),
-      expiresAt: new Date(now + (lib.riverside.holdPickupDays - 1) * DAY),
-      createdAt: new Date(now - 9 * DAY),
-    })
-    .returning();
-  await db.insert(holds).values({ libraryId: riverside.library.id, bookId: hobbitRiv.id, userId: user("aisha@example.com").id, status: "waiting", createdAt: new Date(now - 2 * DAY) });
+      userId: user("aisha@example.com").id,
+      status: "waiting",
+      readyAt: null,
+      expiresAt: null,
+      createdAt: new Date(now - 2 * DAY),
+    },
+  ]);
   // Keep the second Hobbit copy busy so the reserved one is the only one on the shelf.
-  await db.insert(loans).values({
+  await db.loans.insertOne({
+    _id: newId(),
     libraryId: riverside.library.id,
     bookId: hobbitRiv.id,
     copyId: riverside.copiesByBook.get(hobbitRiv.id)![1].id,
@@ -405,19 +545,21 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     issuedById: user("noah@example.com").id,
     borrowedAt: new Date(now - 6 * DAY),
     dueAt: new Date(now + 15 * DAY),
+    returnedAt: null,
+    renewals: 0,
   });
   await notify(db, {
-    userId: ready.userId,
+    userId: readyDoc.userId,
     libraryId: riverside.library.id,
     kind: "hold_ready",
     title: stored("notify.holdReady.title", { title: "The Hobbit" }),
-    body: stored("notify.holdReady.body", { library: lib.riverside.name, date: ready.expiresAt! }),
+    body: stored("notify.holdReady.body", { library: lib.riverside.name, date: readyDoc.expiresAt! }),
     href: `/books/${hobbitRiv.id}`,
-    dedupeKey: `hold_ready:${ready.id}`,
+    dedupeKey: `hold_ready:${readyDoc._id}`,
   });
 
   // --- Reviews (Central only; Riverside is newer)
-  const reviewRows: (typeof reviews.$inferInsert)[] = [];
+  const reviewRows: MongoDoc<Review>[] = [];
   const seen = new Set<string>();
   const centralMembers = membersOf("central");
   for (let i = 0; i < 70; i++) {
@@ -427,6 +569,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     if (seen.has(key)) continue;
     seen.add(key);
     reviewRows.push({
+      _id: newId(),
       bookId: book.id,
       userId: u.id,
       rating: rand() < 0.15 ? 3 : rand() < 0.5 ? 4 : 5,
@@ -434,14 +577,15 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
       createdAt: new Date(now - Math.floor(rand() * 90) * DAY),
     });
   }
-  await db.insert(reviews).values(reviewRows);
+  if (reviewRows.length) await db.reviews.insertMany(reviewRows);
 
   // --- Activity log derived from the data above.
   const userName = new Map(people.map((u) => [u.id, u.name ?? u.email]));
   const bookTitle = new Map([...central.books, ...riverside.books].map((b) => [b.id, b.title]));
-  const events: (typeof activity.$inferInsert)[] = [];
+  const events: MongoDoc<Activity>[] = [];
   for (const l of insertedLoans) {
     events.push({
+      _id: newId(),
       libraryId: l.libraryId,
       actorId: l.issuedById ?? l.userId,
       action: "loan.borrow",
@@ -453,6 +597,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     if (l.returnedAt) {
       const lost = l.id === lostLoan.id;
       events.push({
+        _id: newId(),
         libraryId: l.libraryId,
         actorId: lost ? user("librarian@example.com").id : l.userId,
         action: lost ? "copy.lost" : "loan.return",
@@ -463,7 +608,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
       });
     }
   }
-  await db.insert(activity).values(events);
+  if (events.length) await db.activity.insertMany(events);
 
   // Reminders exactly as the daily job would create them.
   await generateReminders(db, new Date(now));
@@ -479,7 +624,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
 }
 
 export async function seedIfEmpty(db: DB) {
-  const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(books);
+  const count = await db.books.countDocuments({});
   if (count > 0) return null;
   return seed(db);
 }

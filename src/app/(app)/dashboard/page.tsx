@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { differenceInCalendarDays } from "date-fns";
 import { AlertTriangle, ArrowRight, BellRing, BookCopy, BookMarked, BookOpen, Clock, LibraryBig, Receipt, ShieldAlert, Sparkles, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -8,7 +7,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { BookCover } from "@/components/book-cover";
 import { BookGrid } from "@/components/books/book-views";
 import { getDb } from "@/lib/db/client";
-import { holds, loans } from "@/lib/db/schema";
+import { fromDoc } from "@/lib/db/schema";
 import { getBalance, searchBooks } from "@/lib/library";
 import { can } from "@/lib/permissions";
 import { requireUser, type CurrentUser } from "@/lib/session";
@@ -83,12 +82,22 @@ async function MemberSection({ user }: { user: CurrentUser }) {
   const staff = can(user.role, "loans:manage");
   const lib = user.library;
   const { t, rich, money, date, relative } = await getI18n();
-  const [myLoans, myHolds, [{ read }], owed] = await Promise.all([
-    db.query.loans.findMany({ where: and(eq(loans.libraryId, lib.id), eq(loans.userId, user.id), isNull(loans.returnedAt)), with: { book: true }, orderBy: asc(loans.dueAt) }),
-    db.query.holds.findMany({ where: and(eq(holds.libraryId, lib.id), eq(holds.userId, user.id), inArray(holds.status, ["waiting", "ready"])), with: { book: true } }),
-    db.select({ read: sql<number>`count(distinct ${loans.bookId})::int` }).from(loans).where(and(eq(loans.libraryId, lib.id), eq(loans.userId, user.id))),
+  const [myLoanDocs, myHoldDocs, readBookIds, owed] = await Promise.all([
+    db.loans.find({ libraryId: lib.id, userId: user.id, returnedAt: null }).sort({ dueAt: 1 }).toArray(),
+    db.holds.find({ libraryId: lib.id, userId: user.id, status: { $in: ["waiting", "ready"] } }).toArray(),
+    db.loans.distinct("bookId", { libraryId: lib.id, userId: user.id }),
     getBalance(db, lib.id, user.id),
   ]);
+  const read = readBookIds.length;
+  const neededBookIds = [...new Set([...myLoanDocs.map((l) => l.bookId), ...myHoldDocs.map((h) => h.bookId)])];
+  const bookDocs = neededBookIds.length ? await db.books.find({ _id: { $in: neededBookIds } }).toArray() : [];
+  const bookMap = new Map(bookDocs.map((b) => [b._id, fromDoc(b)]));
+  const myLoans = myLoanDocs
+    .map((l) => ({ ...fromDoc(l), book: bookMap.get(l.bookId)! }))
+    .filter((l) => Boolean(l.book));
+  const myHolds = myHoldDocs
+    .map((h) => ({ ...fromDoc(h), book: bookMap.get(h.bookId)! }))
+    .filter((h) => Boolean(h.book));
   const blocked = lib.blockAtCents > 0 && owed >= lib.blockAtCents;
   const ready = myHolds.filter((h) => h.status === "ready");
   const overdue = myLoans.filter((l) => l.dueAt < new Date());

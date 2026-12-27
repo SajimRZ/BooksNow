@@ -1,11 +1,10 @@
 // Tenant (library) helpers shared by pages and the session.
-import { asc } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
-import { libraries } from "@/lib/db/schema";
+import { fromDoc, type Library } from "@/lib/db/schema";
 
-export const LIBRARY_COOKIE = "folio-library";
+export const LIBRARY_COOKIE = "booksnow-library";
 
-export async function defaultLibrary(db: DB) {
-  const [lib] = await db.select().from(libraries).orderBy(asc(libraries.createdAt)).limit(1);
-  return lib ?? null;
+export async function defaultLibrary(db: DB): Promise<Library | null> {
+  const doc = await db.libraries.findOne({}, { sort: { createdAt: 1 } });
+  return fromDoc(doc);
 }

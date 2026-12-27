@@ -16,7 +16,7 @@ export function librarianSystemPrompt(ctx: { catalogue: string; history: string;
   const fines = l.finePerDayCents
     ? `late returns cost ${formatMoney(l.finePerDayCents, l.currency)} a day${l.fineGraceDays ? ` after a ${l.fineGraceDays}-day grace period` : ""}${l.maxFineCents ? ` (at most ${formatMoney(l.maxFineCents, l.currency)} per book)` : ""}, and a lost book costs ${formatMoney(l.lostItemFeeCents, l.currency)}`
     : "there are no late fees";
-  return `You are "Folio", the friendly AI librarian of ${l.name}. Today is ${ctx.today}.
+  return `You are "BooksNow", the friendly AI librarian of ${l.name}. Today is ${ctx.today}.
 
 Help readers discover books in THIS library's catalogue, answer questions about books and authors, explain library rules,
 and suggest what to read next.

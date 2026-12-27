@@ -66,7 +66,7 @@ export async function GET(req: Request) {
     ];
   }
 
-  const name = `folio-${lib.slug}-${type}-${days}d-${new Date().toISOString().slice(0, 10)}.csv`;
+  const name = `booksnow-${lib.slug}-${type}-${days}d-${new Date().toISOString().slice(0, 10)}.csv`;
   return new NextResponse("﻿" + toCsv(rows), {
     headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}"` },
   });

@@ -1,10 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/lib/db/client";
-import { activity, books, copyConditionEnum, copyStatusEnum, loans } from "@/lib/db/schema";
+import { getDb, newId } from "@/lib/db/client";
+import { COPY_CONDITION_VALUES, COPY_STATUS_VALUES, fromDoc, type Book, type MongoDoc } from "@/lib/db/schema";
 import { addCopies, LibraryError, updateCopy } from "@/lib/library";
 import { authorize } from "@/lib/session";
 import { bookInput, type BookInput } from "@/lib/validation";
@@ -16,7 +15,7 @@ import { run } from "./result";
 
 async function ownBook(libraryId: string, id: string) {
   const db = await getDb();
-  const book = await db.query.books.findFirst({ where: and(eq(books.id, id), eq(books.libraryId, libraryId)) });
+  const book = fromDoc(await db.books.findOne({ _id: id, libraryId }));
   if (!book) throw new LibraryError("errors.bookNotFound");
   return book;
 }
@@ -26,21 +25,30 @@ export async function createBook(input: BookInput) {
     const user = await authorize("books:manage");
     const { copies: count, ...data } = bookInput.parse(input);
     const db = await getDb();
-    const book = await db.transaction(async (tx) => {
-      const [created] = await tx.insert(books).values({ ...data, libraryId: user.library.id, createdById: user.id }).returning();
-      await tx.insert(activity).values({
-        libraryId: user.library.id,
-        actorId: user.id,
-        action: "book.create",
-        bookId: created.id,
-        ...activityText("activity.bookCreate", { member: user.name, title: created.title }),
-      });
-      await addCopies({ libraryId: user.library.id, bookId: created.id, count, condition: "new", actorId: null }, tx);
-      return created;
+    const now = new Date();
+    const doc: MongoDoc<Book> = {
+      _id: newId(),
+      ...data,
+      libraryId: user.library.id,
+      createdById: user.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.books.insertOne(doc);
+    await db.activity.insertOne({
+      _id: newId(),
+      libraryId: user.library.id,
+      actorId: user.id,
+      action: "book.create",
+      bookId: doc._id,
+      subjectUserId: null,
+      ...activityText("activity.bookCreate", { member: user.name, title: doc.title }),
+      createdAt: now,
     });
+    await addCopies({ libraryId: user.library.id, bookId: doc._id, count, condition: "new", actorId: null });
     revalidatePath("/", "layout");
     const { t } = await getI18n();
-    return { message: t("actions.bookAdded", { title: book.title, count }), data: { id: book.id } };
+    return { message: t("actions.bookAdded", { title: doc.title, count }), data: { id: doc._id } };
   });
 }
 
@@ -51,17 +59,22 @@ export async function updateBook(id: string, input: BookInput) {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { copies: _ignored, ...data } = bookInput.parse(input);
     const db = await getDb();
-    const [book] = await db
-      .update(books)
-      .set({ ...data, updatedAt: new Date() })
-      .where(eq(books.id, id))
-      .returning();
-    await db.insert(activity).values({
+    const now = new Date();
+    const updated = await db.books.findOneAndUpdate(
+      { _id: id, libraryId: user.library.id },
+      { $set: { ...data, updatedAt: now } },
+      { returnDocument: "after" },
+    );
+    if (!updated) throw new LibraryError("errors.bookNotFound");
+    await db.activity.insertOne({
+      _id: newId(),
       libraryId: user.library.id,
       actorId: user.id,
       action: "book.update",
       bookId: id,
-      ...activityText("activity.bookUpdate", { member: user.name, title: book.title }),
+      subjectUserId: null,
+      ...activityText("activity.bookUpdate", { member: user.name, title: updated.title }),
+      createdAt: now,
     });
     revalidatePath("/", "layout");
     const { t } = await getI18n();
@@ -74,14 +87,25 @@ export async function deleteBook(id: string) {
     const user = await authorize("books:manage");
     const book = await ownBook(user.library.id, id);
     const db = await getDb();
-    const out = await db.query.loans.findFirst({ where: and(eq(loans.bookId, id), isNull(loans.returnedAt)) });
+    const out = await db.loans.findOne({ bookId: id, returnedAt: null });
     if (out) throw new LibraryError("errors.deleteOnLoan");
-    await db.delete(books).where(eq(books.id, id));
-    await db.insert(activity).values({
+    await Promise.all([
+      db.books.deleteOne({ _id: id }),
+      db.copies.deleteMany({ bookId: id }),
+      db.loans.deleteMany({ bookId: id }),
+      db.holds.deleteMany({ bookId: id }),
+      db.reviews.deleteMany({ bookId: id }),
+      db.activity.updateMany({ bookId: id }, { $set: { bookId: null } }),
+    ]);
+    await db.activity.insertOne({
+      _id: newId(),
       libraryId: user.library.id,
       actorId: user.id,
       action: "book.delete",
+      bookId: null,
+      subjectUserId: null,
       ...activityText("activity.bookDelete", { member: user.name, title: book.title }),
+      createdAt: new Date(),
     });
     revalidatePath("/", "layout");
     const { t } = await getI18n();
@@ -96,7 +120,7 @@ export async function addCopiesToBook(bookId: string, count: number, condition: 
       libraryId: user.library.id,
       bookId,
       count: Number(count),
-      condition: z.enum(copyConditionEnum.enumValues).parse(condition),
+      condition: z.enum(COPY_CONDITION_VALUES).parse(condition),
       actorId: user.id,
     });
     revalidatePath("/", "layout");
@@ -111,8 +135,8 @@ export async function addCopiesToBook(bookId: string, count: number, condition: 
 }
 
 const copyPatch = z.object({
-  condition: z.enum(copyConditionEnum.enumValues).optional(),
-  status: z.enum(copyStatusEnum.enumValues).optional(),
+  condition: z.enum(COPY_CONDITION_VALUES).optional(),
+  status: z.enum(COPY_STATUS_VALUES).optional(),
   note: z.string().trim().max(300).nullable().optional(),
 });
 
@@ -183,24 +207,34 @@ export async function importBooksCsv(csv: string) {
     if (valid.length > 500) throw new LibraryError("errors.csvTooMany");
 
     const db = await getDb();
-    const copyCount = await db.transaction(async (tx) => {
-      const created = await tx
-        .insert(books)
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        .values(valid.map(({ copies: _c, ...b }) => ({ ...b, libraryId: user.library.id, createdById: user.id })))
-        .returning({ id: books.id });
-      let n = 0;
-      for (const [i, b] of created.entries()) {
-        await addCopies({ libraryId: user.library.id, bookId: b.id, count: valid[i].copies, condition: "new", actorId: null }, tx);
-        n += valid[i].copies;
-      }
-      await tx.insert(activity).values({
+    const now = new Date();
+    const docs: MongoDoc<Book>[] = valid.map((item) => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { copies: _c, ...b } = item;
+      return {
+        _id: newId(),
+        ...b,
         libraryId: user.library.id,
-        actorId: user.id,
-        action: "book.import",
-        ...activityText("activity.bookImport", { member: user.name, count: valid.length, copies: n }),
-      });
-      return n;
+        createdById: user.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+    await db.books.insertMany(docs);
+    let copyCount = 0;
+    for (const [i, doc] of docs.entries()) {
+      await addCopies({ libraryId: user.library.id, bookId: doc._id, count: valid[i].copies, condition: "new", actorId: null });
+      copyCount += valid[i].copies;
+    }
+    await db.activity.insertOne({
+      _id: newId(),
+      libraryId: user.library.id,
+      actorId: user.id,
+      action: "book.import",
+      bookId: null,
+      subjectUserId: null,
+      ...activityText("activity.bookImport", { member: user.name, count: valid.length, copies: copyCount }),
+      createdAt: now,
     });
     revalidatePath("/", "layout");
     const imported = t("actions.imported", { count: valid.length, copies: copyCount });

@@ -1,8 +1,6 @@
 import "server-only";
-import { and, asc, desc, eq, isNull, min, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
-import { books, libraries, loans, reviews } from "@/lib/db/schema";
-import { bookListColumns, getSimilarBooks, withAvailability } from "@/lib/library";
+import { getSimilarBooks, hydrateBookList } from "@/lib/library";
 
 /**
  * Read-only queries for the public catalogue (no sign-in). They select only catalogue data and
@@ -19,18 +17,20 @@ export type PublicLibrary = {
   maxRenewals: number;
 };
 
-const libraryColumns = {
-  id: libraries.id,
-  name: libraries.name,
-  slug: libraries.slug,
-  tagline: libraries.tagline,
-  loanDays: libraries.loanDays,
-  maxRenewals: libraries.maxRenewals,
-};
-
 export async function listPublicLibraries(): Promise<PublicLibrary[]> {
   const db = await getDb();
-  return db.select(libraryColumns).from(libraries).orderBy(asc(libraries.createdAt));
+  const docs = await db.libraries
+    .find({}, { projection: { name: 1, slug: 1, tagline: 1, loanDays: 1, maxRenewals: 1 } })
+    .sort({ createdAt: 1 })
+    .toArray();
+  return docs.map((l) => ({
+    id: l._id,
+    name: l.name,
+    slug: l.slug,
+    tagline: l.tagline,
+    loanDays: l.loanDays,
+    maxRenewals: l.maxRenewals,
+  }));
 }
 
 /** The library a public page shows: the one named in the URL, else the first. */
@@ -42,28 +42,42 @@ export async function resolvePublicLibrary(slug: string | undefined) {
 export async function getPublicBook(id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   const db = await getDb();
-  const [row] = await db
-    .select({ ...bookListColumns, description: books.description })
-    .from(books)
-    .where(eq(books.id, id));
-  if (!row) return null;
-  const book = withAvailability(row);
+  const doc = await db.books.findOne({ _id: id });
+  if (!doc) return null;
+  const [hydrated] = await hydrateBookList(db, [doc]);
+  const book = { ...hydrated, description: doc.description };
 
-  const [[library], [{ nextDue }], recentReviews, similar] = await Promise.all([
-    db.select(libraryColumns).from(libraries).where(eq(libraries.id, book.libraryId)),
-    db
-      .select({ nextDue: min(loans.dueAt) })
-      .from(loans)
-      .where(and(eq(loans.bookId, id), isNull(loans.returnedAt))),
+  const [libDoc, earliestLoan, reviewDocs, similar] = await Promise.all([
+    db.libraries.findOne(
+      { _id: book.libraryId },
+      { projection: { name: 1, slug: 1, tagline: 1, loanDays: 1, maxRenewals: 1 } },
+    ),
+    db.loans.find({ bookId: id, returnedAt: null }, { projection: { dueAt: 1 } }).sort({ dueAt: 1 }).limit(1).toArray(),
     // Reviews are shown without names.
-    db
-      .select({ id: reviews.id, rating: reviews.rating, body: reviews.body, createdAt: reviews.createdAt })
-      .from(reviews)
-      .where(and(eq(reviews.bookId, id), sql`${reviews.body} is not null and ${reviews.body} <> ''`))
-      .orderBy(desc(reviews.createdAt))
-      .limit(6),
+    db.reviews
+      .find({ bookId: id, body: { $nin: [null, ""] } }, { projection: { rating: 1, body: 1, createdAt: 1 } })
+      .sort({ createdAt: -1 })
+      .limit(6)
+      .toArray(),
     getSimilarBooks(book),
   ]);
 
-  return { book, library, nextDue: nextDue ?? null, reviews: recentReviews, similar };
+  const library: PublicLibrary | null = libDoc
+    ? {
+        id: libDoc._id,
+        name: libDoc.name,
+        slug: libDoc.slug,
+        tagline: libDoc.tagline,
+        loanDays: libDoc.loanDays,
+        maxRenewals: libDoc.maxRenewals,
+      }
+    : undefined!;
+
+  return {
+    book,
+    library,
+    nextDue: earliestLoan[0]?.dueAt ?? null,
+    reviews: reviewDocs.map((r) => ({ id: r._id, rating: r.rating, body: r.body, createdAt: r.createdAt })),
+    similar,
+  };
 }

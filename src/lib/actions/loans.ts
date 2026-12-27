@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { copyConditionEnum } from "@/lib/db/schema";
+import { COPY_CONDITION_VALUES } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { can } from "@/lib/permissions";
 import {
@@ -21,7 +21,7 @@ import { getI18n } from "@/i18n/server";
 import type { Translator } from "@/i18n";
 import { run } from "./result";
 
-const condition = z.enum(copyConditionEnum.enumValues).optional();
+const condition = z.enum(COPY_CONDITION_VALUES).optional();
 
 /** Emails (if configured) go out after the response, so the desk never waits on them. */
 function sendEmailsLater() {

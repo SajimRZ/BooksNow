@@ -1,10 +1,9 @@
 import { notFound } from "next/navigation";
-import { and, eq } from "drizzle-orm";
 import { PageHeader } from "@/components/books/bits";
 import { BookForm } from "@/components/books/book-form";
 import { aiEnabled } from "@/lib/ai";
 import { getDb } from "@/lib/db/client";
-import { books } from "@/lib/db/schema";
+import { fromDoc } from "@/lib/db/schema";
 import { getGenres } from "@/lib/library";
 import { requirePermissionPage } from "@/lib/session";
 import { getI18n } from "@/i18n/server";
@@ -19,7 +18,7 @@ export default async function EditBookPage({ params }: PageProps<"/books/[id]/ed
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
   const db = await getDb();
-  const book = await db.query.books.findFirst({ where: and(eq(books.id, id), eq(books.libraryId, user.library.id)) });
+  const book = fromDoc(await db.books.findOne({ _id: id, libraryId: user.library.id }));
   if (!book) notFound();
   const { t } = await getI18n();
 

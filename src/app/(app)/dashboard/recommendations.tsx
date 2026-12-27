@@ -1,8 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
 import { Sparkles } from "lucide-react";
 import { aiEnabled } from "@/lib/ai";
 import { getDb } from "@/lib/db/client";
-import { loans, reviews } from "@/lib/db/schema";
 import { searchBooks } from "@/lib/library";
 import { PicksPanel, type PickBook } from "./picks-panel";
 import { getI18n } from "@/i18n/server";
@@ -14,11 +12,15 @@ import { getI18n } from "@/i18n/server";
 export async function Recommendations({ userId, libraryId }: { userId: string; libraryId: string }) {
   const db = await getDb();
   const { t, locale } = await getI18n();
-  const [history, myReviews, catalogue] = await Promise.all([
-    db.query.loans.findMany({ where: and(eq(loans.libraryId, libraryId), eq(loans.userId, userId)), with: { book: true }, orderBy: desc(loans.borrowedAt), limit: 30 }),
-    db.query.reviews.findMany({ where: eq(reviews.userId, userId) }),
+  const [historyDocs, myReviews, catalogue] = await Promise.all([
+    db.loans.find({ libraryId, userId }).sort({ borrowedAt: -1 }).limit(30).toArray(),
+    db.reviews.find({ userId }).toArray(),
     searchBooks({ libraryId, sort: "popular", limit: 400 }),
   ]);
+  const bookMap = new Map(catalogue.map((b) => [b.id, b]));
+  const history = historyDocs
+    .map((l) => ({ ...l, book: bookMap.get(l.bookId) }))
+    .filter((l): l is typeof l & { book: NonNullable<typeof l.book> } => Boolean(l.book));
 
   const read = new Set([...history.map((l) => l.bookId), ...myReviews.map((r) => r.bookId)]);
   const ratings = new Map(myReviews.map((r) => [r.bookId, r.rating]));

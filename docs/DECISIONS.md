@@ -1,6 +1,6 @@
 # Design decisions and trade-offs
 
-Short notes on the choices behind Folio, what they cost, and what I'd do next. The aim was a small app that behaves like real software for real libraries, not a demo that only works on the happy path.
+Short notes on the choices behind BooksNow, what they cost, and what I'd do next. The aim was a small app that behaves like real software for real libraries, not a demo that only works on the happy path.
 
 ## Product scope
 

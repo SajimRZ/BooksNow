@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
-import { and, eq, lt } from "drizzle-orm";
 import { DEMO_MODE } from "@/auth";
 import { getDb } from "@/lib/db/client";
-import { holds } from "@/lib/db/schema";
 import { seed } from "@/lib/db/seed";
 import { processHoldQueue } from "@/lib/library";
 import { deliverPendingEmails, generateReminders, pruneNotifications } from "@/lib/reminders";
@@ -29,12 +27,12 @@ export async function GET(req: Request) {
     result.demoReset = await seed(db, { reset: true });
   }
 
-  const stale = await db
-    .selectDistinct({ bookId: holds.bookId })
-    .from(holds)
-    .where(and(eq(holds.status, "ready"), lt(holds.expiresAt, new Date())));
-  for (const { bookId } of stale) await processHoldQueue(db, bookId);
-  result.expiredHoldsProcessed = stale.length;
+  const staleBookIds = await db.holds.distinct("bookId", {
+    status: "ready",
+    expiresAt: { $lt: new Date() },
+  });
+  for (const bookId of staleBookIds) await processHoldQueue(db, bookId);
+  result.expiredHoldsProcessed = staleBookIds.length;
 
   result.reminders = await generateReminders(db);
   result.emails = await deliverPendingEmails(db);

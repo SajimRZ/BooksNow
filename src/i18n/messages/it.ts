@@ -528,7 +528,7 @@ export const it: Messages = {
     seeAll: "Vedi tutto",
     newArrivals: "Nuovi arrivi",
     askTitle: "Non sai cosa leggere?",
-    askBody: "Chiedi a Folio, il nostro bibliotecario IA. Conosce ogni libro dei nostri scaffali e cosa è disponibile in questo momento.",
+    askBody: "Chiedi a BooksNow, il nostro bibliotecario IA. Conosce ogni libro dei nostri scaffali e cosa è disponibile in questo momento.",
   },
   picks: {
     title: "Scelti per te",
@@ -544,7 +544,7 @@ export const it: Messages = {
     weekOf: "Settimana del {date}",
   },
   assistant: {
-    subtitle: "Consigli e risposte da Folio, che conosce ogni libro dei nostri scaffali.",
+    subtitle: "Consigli e risposte da BooksNow, che conosce ogni libro dei nostri scaffali.",
     newChat: "Nuova chat",
     hello: "Ciao {name}, cosa ti va di leggere?",
     intro: "Consiglio solo libri che abbiamo davvero e ti dico se sono sullo scaffale.",
@@ -596,7 +596,7 @@ export const it: Messages = {
     noReviews: "Ancora nessuna recensione scritta.",
   },
   meta: {
-    title: "Folio · Mini biblioteca",
+    title: "BooksNow · Mini biblioteca",
     description: "Un piccolo sistema di gestione bibliotecaria, semplice e cordiale, con ricerca e consigli basati sull'IA.",
   },
   notFound: {
@@ -606,7 +606,7 @@ export const it: Messages = {
   },
   login: {
     metaTitle: "Accedi",
-    welcome: "Benvenuto su Folio",
+    welcome: "Benvenuto su BooksNow",
     pick: "Scegli un account per accedere. Ognuno mostra un ruolo diverso.",
     browsePublic: "Sfoglia il catalogo senza accedere",
     headline: "La tua biblioteca, organizzata con cura.",

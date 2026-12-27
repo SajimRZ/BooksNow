@@ -11,7 +11,7 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getI18n();
   return {
-    title: { default: t("meta.title"), template: "%s · Folio" },
+    title: { default: t("meta.title"), template: "%s · BooksNow" },
     description: t("meta.description"),
   };
 }

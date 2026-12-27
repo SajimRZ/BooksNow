@@ -1,41 +1,137 @@
-import fs from "node:fs";
-import path from "node:path";
-import postgres from "postgres";
-import { drizzle as drizzlePostgres, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import * as schema from "./schema";
+import { randomUUID } from "node:crypto";
+import { MongoClient, type Collection, type Db } from "mongodb";
+import type {
+  Activity,
+  Book,
+  Copy,
+  Fine,
+  Hold,
+  Library,
+  Loan,
+  Membership,
+  MongoDoc,
+  Notification,
+  Review,
+  User,
+} from "./schema";
 
-export type DB = PostgresJsDatabase<typeof schema>;
+export type DB = {
+  db: Db;
+  client: MongoClient;
+  libraries: Collection<MongoDoc<Library>>;
+  users: Collection<MongoDoc<User>>;
+  memberships: Collection<MongoDoc<Membership>>;
+  books: Collection<MongoDoc<Book>>;
+  copies: Collection<MongoDoc<Copy>>;
+  loans: Collection<MongoDoc<Loan>>;
+  holds: Collection<MongoDoc<Hold>>;
+  fines: Collection<MongoDoc<Fine>>;
+  notifications: Collection<MongoDoc<Notification>>;
+  reviews: Collection<MongoDoc<Review>>;
+  activity: Collection<MongoDoc<Activity>>;
+};
 
-/**
- * Two database modes, same schema and same SQL:
- *  - DATABASE_URL set  -> hosted Postgres (Neon, Supabase, RDS, ...) via postgres.js
- *  - no DATABASE_URL   -> embedded Postgres (PGlite) stored in ./.data, migrated and
- *                         seeded automatically, so the app runs with zero setup.
- */
+export function newId(): string {
+  return randomUUID();
+}
+
+export function wrapDb(client: MongoClient, db: Db): DB {
+  return {
+    db,
+    client,
+    libraries: db.collection<MongoDoc<Library>>("libraries"),
+    users: db.collection<MongoDoc<User>>("users"),
+    memberships: db.collection<MongoDoc<Membership>>("memberships"),
+    books: db.collection<MongoDoc<Book>>("books"),
+    copies: db.collection<MongoDoc<Copy>>("copies"),
+    loans: db.collection<MongoDoc<Loan>>("loans"),
+    holds: db.collection<MongoDoc<Hold>>("holds"),
+    fines: db.collection<MongoDoc<Fine>>("fines"),
+    notifications: db.collection<MongoDoc<Notification>>("notifications"),
+    reviews: db.collection<MongoDoc<Review>>("reviews"),
+    activity: db.collection<MongoDoc<Activity>>("activity"),
+  };
+}
+
+export async function ensureIndexes(db: DB) {
+  await Promise.all([
+    db.libraries.createIndexes([
+      { key: { slug: 1 }, unique: true },
+      { key: { code: 1 }, unique: true },
+    ]),
+    db.users.createIndexes([{ key: { email: 1 }, unique: true }]),
+    db.memberships.createIndexes([
+      { key: { libraryId: 1, userId: 1 }, unique: true },
+      { key: { userId: 1 } },
+    ]),
+    db.books.createIndexes([
+      { key: { libraryId: 1 } },
+      { key: { libraryId: 1, title: 1 } },
+      { key: { libraryId: 1, author: 1 } },
+    ]),
+    db.copies.createIndexes([
+      { key: { barcode: 1 }, unique: true },
+      { key: { bookId: 1 } },
+    ]),
+    db.loans.createIndexes([
+      { key: { libraryId: 1 } },
+      { key: { bookId: 1 } },
+      { key: { copyId: 1 } },
+      { key: { userId: 1 } },
+      { key: { returnedAt: 1 } },
+      // Guarantee a physical copy can never be on two open loans simultaneously.
+      {
+        key: { copyId: 1 },
+        name: "loans_active_copy_unique",
+        unique: true,
+        partialFilterExpression: { returnedAt: null },
+      },
+    ]),
+    db.holds.createIndexes([
+      { key: { bookId: 1, status: 1 } },
+      { key: { libraryId: 1 } },
+    ]),
+    db.fines.createIndexes([
+      { key: { libraryId: 1, status: 1 } },
+      { key: { userId: 1 } },
+    ]),
+    db.notifications.createIndexes([
+      { key: { dedupeKey: 1 }, unique: true },
+      { key: { userId: 1, readAt: 1 } },
+    ]),
+    db.reviews.createIndexes([{ key: { bookId: 1, userId: 1 }, unique: true }]),
+    db.activity.createIndexes([
+      { key: { createdAt: -1 } },
+      { key: { libraryId: 1, createdAt: -1 } },
+    ]),
+  ]);
+}
+
+function resolveDbName(uri: string): string {
+  if (process.env.MONGODB_DB) return process.env.MONGODB_DB;
+  try {
+    const pathname = new URL(uri).pathname.replace(/^\/+/, "");
+    if (pathname) return decodeURIComponent(pathname);
+  } catch {
+    // Fall back to default below if URI uses a non-standard format.
+  }
+  return "library";
+}
+
 async function createDb(): Promise<DB> {
-  const url = process.env.DATABASE_URL;
-  if (url) {
-    const client = postgres(url, { prepare: false, max: 5 });
-    return drizzlePostgres(client, { schema });
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    throw new Error("MONGODB_URI is not set. Add your MongoDB connection string in .env.");
   }
 
-  if (process.env.VERCEL) {
-    throw new Error("DATABASE_URL is not set. Add it in the Vercel project settings and redeploy.");
-  }
-
-  const { PGlite } = await import("@electric-sql/pglite");
-  const { drizzle } = await import("drizzle-orm/pglite");
-  const { migrate } = await import("drizzle-orm/pglite/migrator");
-
-  const dataDir = process.env.PGLITE_DIR ?? path.join(process.cwd(), ".data", "pglite");
-  fs.mkdirSync(dataDir, { recursive: true });
-  const client = new PGlite(dataDir);
-  const db = drizzle(client, { schema });
-  await migrate(db, { migrationsFolder: path.join(process.cwd(), "drizzle") });
+  const client = new MongoClient(uri);
+  await client.connect();
+  const db = wrapDb(client, client.db(resolveDbName(uri)));
+  await ensureIndexes(db);
 
   const { seedIfEmpty } = await import("./seed");
-  await seedIfEmpty(db as unknown as DB);
-  return db as unknown as DB;
+  await seedIfEmpty(db);
+  return db;
 }
 
 const globalForDb = globalThis as unknown as { __libraryDb?: Promise<DB> };
@@ -50,4 +146,4 @@ export function getDb(): Promise<DB> {
   return globalForDb.__libraryDb;
 }
 
-export { schema };
+export * as schema from "./schema";

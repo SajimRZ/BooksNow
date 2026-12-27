@@ -1,7 +1,5 @@
-import { and, desc, eq } from "drizzle-orm";
 import { aiEnabled, librarianSystemPrompt } from "@/lib/ai";
 import { getDb } from "@/lib/db/client";
-import { loans } from "@/lib/db/schema";
 import { searchBooks } from "@/lib/library";
 import { requireUser } from "@/lib/session";
 import { Chat } from "./chat";
@@ -18,15 +16,18 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
   const q = (await searchParams).q;
   const db = await getDb();
   const i18n = await getI18n();
-  const [catalogue, history] = await Promise.all([
+  const [catalogue, historyDocs] = await Promise.all([
     searchBooks({ libraryId: user.library.id, sort: "title", limit: 400 }),
-    db.query.loans.findMany({
-      where: and(eq(loans.libraryId, user.library.id), eq(loans.userId, user.id)),
-      with: { book: { columns: { title: true, author: true } } },
-      orderBy: desc(loans.borrowedAt),
-      limit: 25,
-    }),
+    db.loans
+      .find({ libraryId: user.library.id, userId: user.id })
+      .sort({ borrowedAt: -1 })
+      .limit(25)
+      .toArray(),
   ]);
+  const bookMap = new Map(catalogue.map((b) => [b.id, b]));
+  const history = historyDocs
+    .map((l) => ({ ...l, book: bookMap.get(l.bookId) }))
+    .filter((l): l is typeof l & { book: NonNullable<typeof l.book> } => Boolean(l.book));
 
   // Only catalogue data and book titles go to the AI: no names or emails.
   const system = librarianSystemPrompt({
