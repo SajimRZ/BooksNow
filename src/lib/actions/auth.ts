@@ -2,6 +2,7 @@
 
 import { signIn, signOut } from "@/auth";
 import { getDb, newId } from "@/lib/db/client";
+import { hashPassword } from "@/lib/password-hash";
 
 type ActionState = { error?: string };
 
@@ -38,7 +39,7 @@ export async function signUp(_prevState: ActionState, formData: FormData): Promi
     name,
     email,
     image: null,
-    passwordHash: password,
+    passwordHash: hashPassword(password),
     isDemo: false,
     lastSeenAt: null,
     createdAt: new Date(),

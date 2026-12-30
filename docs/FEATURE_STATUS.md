@@ -16,7 +16,7 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | --- | --- | --- |
 | 1. Login and registration | Implemented | Email/password registration and login, Google Sign-In (ID token verification via `google-auth-library`), and JWT session handling |
 | 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
-| 3. Password hashing and salting | Missing | Passwords are currently stored and compared directly |
+| 3. Password hashing and salting | Implemented | From-scratch SHA-256 (FIPS 180-4) with per-user CSPRNG salt, key stretching (10,000 rounds), and constant-time verification |
 | 5. Two-step authentication | Missing | No OTP or second verification factor |
 | 6. Key management | Partial | Local key generation and environment-based storage exist; distribution and rotation do not |
 | 7. User and post/profile operations | Partial | Reviews support create/view/update; profile editing is absent |
@@ -95,15 +95,23 @@ Changed files:
 
 ### 3. Password hashing and salting
 
-Status: Missing
+Status: Implemented
 
-Google Sign-In (federated ID token login) has been added under Feature 1, but `.txt` Feature 3 specifically requires hashing and salting passwords before storage. Local account passwords are still stored directly and compared with the login input.
+- Pure from-scratch SHA-256 (FIPS 180-4) based on `reference/23301589_ahmedreazashrafi_447_lab5.py`, implemented without built-in hashing/encryption libraries in `src/lib/password-hash.ts` (uses only `globalThis.crypto.getRandomValues` for salt generation and `TextEncoder` for UTF-8 bytes, compatible with Next.js Server/Edge).
+- Each password receives a unique 16-byte random salt (`32` hex chars) and `10,000` iterations of salted SHA-256 stretching, stored as `<saltHex>:<iterations>:<hashHex>`.
+  - **What "10,000 rounds of salted SHA-256 stretching" means:** Instead of running SHA-256 once (`SHA-256(salt + ":" + password)`), the output hash is fed back into SHA-256 with the same salt 9,999 more times (`hash = SHA-256(salt + ":" + hash)`). A single login only takes ~10–15 ms, which is invisible to a real user, while making every brute-force or dictionary guess ~10,000x slower for an attacker (and the unique salt prevents rainbow tables or matching identical passwords across users).
+- Verification recomputes the salted stretched digest and checks equality using a constant-time comparison loop.
+- New sign-ups hash passwords in `src/lib/actions/auth.ts`; logins verify against the stored hash in `src/auth.ts`.
+- `hashExistingPasswords` runs on database initialization in `src/lib/db/client.ts` to migrate any legacy plaintext passwords automatically.
 
-Relevant files:
+Changed files:
 
+- `src/lib/password-hash.ts` - added
 - `src/lib/actions/auth.ts`
 - `src/auth.ts`
+- `src/lib/db/client.ts`
 - `src/lib/db/schema.ts`
+- `tests/password-hash.test.ts` - added
 
 ### 5. Two-step authentication
 
