@@ -3,11 +3,14 @@ import Credentials from "next-auth/providers/credentials";
 import { getDb } from "@/lib/db/client";
 import { fromDoc } from "@/lib/db/schema";
 import { getSessionTimeoutSeconds, isSessionExpired } from "@/lib/auth-session";
+import { verifyAndUpsertGoogleUser } from "@/lib/google-auth";
 
 /** `false` turns off demo resets (the nightly job and the button in Library settings). */
 export const DEMO_MODE = process.env.DEMO_MODE !== "false";
 
 const PROVIDER = "credentials";
+const GOOGLE_PROVIDER = "google-onetap";
+const ALLOWED_PROVIDERS = new Set([PROVIDER, GOOGLE_PROVIDER]);
 const SESSION_TIMEOUT_SECONDS = getSessionTimeoutSeconds();
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
@@ -35,6 +38,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         return { id: user.id, email: user.email, name: user.name, image: user.image };
       },
     }),
+    Credentials({
+      id: GOOGLE_PROVIDER,
+      name: "Google",
+      credentials: {
+        credential: { label: "Google ID Token", type: "text" },
+      },
+      async authorize(credentials) {
+        const idToken = String(credentials?.credential ?? "").trim();
+        if (!idToken) return null;
+        return verifyAndUpsertGoogleUser(idToken);
+      },
+    }),
   ],
   trustHost: true,
   secret:
@@ -54,7 +69,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.iat = nowSeconds;
         token.exp = nowSeconds + SESSION_TIMEOUT_SECONDS;
       }
-      return token.uid && token.provider === PROVIDER ? token : null;
+      return token.uid && ALLOWED_PROVIDERS.has(String(token.provider)) ? token : null;
     },
     session({ session, token }) {
       if (token.uid) session.user.id = token.uid as string;

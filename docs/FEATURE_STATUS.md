@@ -14,7 +14,7 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 
 | Feature | Status | Implementation evidence |
 | --- | --- | --- |
-| 1. Login and registration | Implemented | Email/password registration and login, plus JWT session handling |
+| 1. Login and registration | Implemented | Email/password registration and login, Google Sign-In (ID token verification via `google-auth-library`), and JWT session handling |
 | 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
 | 3. Password hashing and salting | Missing | Passwords are currently stored and compared directly |
 | 5. Two-step authentication | Missing | No OTP or second verification factor |
@@ -34,22 +34,35 @@ Status: Implemented
 
 - Registration UI: `src/app/signup/signup-card.tsx`
 - Login UI: `src/app/login/login-card.tsx`
+- Google Sign-In button: `src/components/google-sign-in-button.tsx`
+- Google ID token verification & user upsert: `src/lib/google-auth.ts`
+- Google Sign-In API route: `src/app/api/auth/google/route.ts`
 - Registration and sign-in actions: `src/lib/actions/auth.ts`
-- Credential provider and JWT configuration: `src/auth.ts`
+- Credential & Google Identity providers and JWT configuration: `src/auth.ts`
 - JWT timeout helpers: `src/lib/auth-session.ts`
 - Debug timeout tests: `tests/auth-session.test.ts`
 
 Session behavior:
 
 - Uses Auth.js with the JWT strategy.
+- Supports email/password (`credentials`) and Google Sign-In (`google-onetap`) after server-side ID token verification using `google-auth-library` (`OAuth2Client.verifyIdToken`).
+- New Google users are inserted through the encrypted `users` adapter (`email`, `name`, and `image` encrypted at rest without the `rsa-v1:` prefix).
 - Sets `iat` and `exp` claims when a user signs in.
 - Rejects expired JWTs in the JWT callback.
 - Uses `DEBUG_SESSION_TIMEOUT_SECONDS` to override the timeout for debugging.
 - Defaults to 30 days (2,592,000 seconds).
 
+Note: Google Sign-In requires `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (or `GOOGLE_CLIENT_ID` on the server) in `.env.local`.
+
 Changed files:
 
 - `src/auth.ts`
+- `src/lib/google-auth.ts` - added
+- `src/app/api/auth/google/route.ts` - added
+- `src/components/google-sign-in-button.tsx` - added
+- `src/app/login/login-card.tsx`
+- `src/app/signup/signup-card.tsx`
+- `.env.example`
 - `src/lib/auth-session.ts` - added
 - `tests/auth-session.test.ts` - added
 - `.env`
@@ -82,9 +95,9 @@ Changed files:
 
 ### 3. Password hashing and salting
 
-Status: Partial
+Status: Missing
 
-The password field is stored directly and compared with the login input.
+Google Sign-In (federated ID token login) has been added under Feature 1, but `.txt` Feature 3 specifically requires hashing and salting passwords before storage. Local account passwords are still stored directly and compared with the login input.
 
 Relevant files:
 

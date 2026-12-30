@@ -55,8 +55,9 @@ export function createMemoryDb(): DB {
 async function createDb(): Promise<DB> {
   const supabase = createServerSupabaseClient();
   const { store } = createDocumentCollections(supabase);
+  const rawUsers = new DocumentCollection<StoredDoc<User>>("users", store);
+  await encryptExistingUserFields(rawUsers);
   const db = wrapStore(store, supabase, true);
-  await encryptExistingUserFields(db.users);
 
   const { seedIfEmpty } = await import("./seed");
   await seedIfEmpty(db);

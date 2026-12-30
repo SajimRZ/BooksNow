@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { signUp } from "@/lib/actions/auth";
+import { GoogleSignInButton } from "@/components/google-sign-in-button";
 import { useI18n } from "@/i18n/client";
 
 export function SignupCard() {
@@ -41,6 +42,7 @@ export function SignupCard() {
             {isPending ? <span className="flex items-center justify-center gap-2">{t("common.creating")}</span> : t("signup.create")}
           </Button>
         </form>
+        <GoogleSignInButton text="signup_with" />
       </CardContent>
     </Card>
   );

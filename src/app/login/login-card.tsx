@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { signInWithEmail } from "@/lib/actions/auth";
+import { GoogleSignInButton } from "@/components/google-sign-in-button";
 import { useI18n } from "@/i18n/client";
 
 export function LoginCard() {
@@ -37,6 +38,7 @@ export function LoginCard() {
             {isPending ? <span className="flex items-center justify-center gap-2">{t("common.signingIn")}</span> : t("login.signIn")}
           </Button>
         </form>
+        <GoogleSignInButton text="signin_with" />
         <p className="text-center text-sm text-muted-foreground">
           {t("login.noAccount")}{" "}
           <a href="/signup" className="font-medium text-primary underline-offset-4 hover:underline">

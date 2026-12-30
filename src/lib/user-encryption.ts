@@ -1,4 +1,3 @@
-const CIPHERTEXT_PREFIX = "rsa-v1:";
 const USER_FIELDS = ["email", "name", "image"] as const;
 const RSA_PUBLIC_MODULUS = "RSA_PUBLIC_MODULUS";
 const RSA_PUBLIC_EXPONENT = "RSA_PUBLIC_EXPONENT";
@@ -60,6 +59,12 @@ function bigIntToBytes(value: bigint, length: number): Buffer {
   return Buffer.from(hex, "hex");
 }
 
+function isRsaCiphertext(value: string, key: RsaKeyPair): boolean {
+  if (!value) return false;
+  const ciphertextWidth = Math.ceil(bitLength(key.modulus) / 4);
+  return value.split(".").every((block) => block.length === ciphertextWidth && /^[\da-f]+$/i.test(block));
+}
+
 export function encryptRsaText(plaintext: string, key = getRsaKeyPair()): string {
   const safeBlockBytes = Math.floor((bitLength(key.modulus) - 1) / 8);
   const payloadBytes = safeBlockBytes - 2;
@@ -81,19 +86,17 @@ export function encryptRsaText(plaintext: string, key = getRsaKeyPair()): string
     if (data.length === 0) break;
   }
 
-  return `${CIPHERTEXT_PREFIX}${ciphertextBlocks.join(".")}`;
+  return ciphertextBlocks.join(".");
 }
 
 export function decryptRsaText(ciphertext: string, key = getRsaKeyPair()): string {
-  if (!ciphertext.startsWith(CIPHERTEXT_PREFIX)) return ciphertext;
-  const encodedBlocks = ciphertext.slice(CIPHERTEXT_PREFIX.length);
-  if (!encodedBlocks) return "";
+  if (!isRsaCiphertext(ciphertext, key)) return ciphertext;
 
   const safeBlockBytes = Math.floor((bitLength(key.modulus) - 1) / 8);
   const ciphertextWidth = Math.ceil(bitLength(key.modulus) / 4);
   const decoded: Buffer[] = [];
 
-  for (const block of encodedBlocks.split(".")) {
+  for (const block of ciphertext.split(".")) {
     if (block.length !== ciphertextWidth || !/^[\da-f]+$/i.test(block)) {
       throw new Error("Stored RSA ciphertext is malformed.");
     }
@@ -203,8 +206,10 @@ export function generateRsaKeyPair(bits = 2048): RsaKeyPair {
 }
 
 function encryptUserValue(value: string | null): string | null {
-  if (value === null || value.startsWith(CIPHERTEXT_PREFIX)) return value;
-  return encryptRsaText(value);
+  if (value === null) return null;
+  const key = getRsaKeyPair();
+  if (isRsaCiphertext(value, key)) return value;
+  return encryptRsaText(value, key);
 }
 
 function decryptUserValue(value: string | null): string | null {
@@ -330,13 +335,13 @@ export async function encryptExistingUserFields(users: {
   find(query: object): { toArray(): Promise<Array<Record<string, unknown>>> };
   updateOne(query: object, update: object): Promise<unknown>;
 }): Promise<void> {
-  getRsaKeyPair();
+  const key = getRsaKeyPair();
   const documents = await users.find({}).toArray();
   for (const document of documents) {
     const fields: Record<string, unknown> = {};
     for (const field of USER_FIELDS) {
       const value = document[field];
-      if (typeof value === "string" && !value.startsWith(CIPHERTEXT_PREFIX)) {
+      if (typeof value === "string" && !isRsaCiphertext(value, key)) {
         fields[field] = encryptUserValue(field === "email" ? value.toLowerCase() : value);
       }
     }
