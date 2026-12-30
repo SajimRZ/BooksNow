@@ -1,5 +1,4 @@
-import { MongoClient } from "mongodb";
-import { ensureIndexes, newId, wrapDb, type DB } from "@/lib/db/client";
+import { createMemoryDb, newId, type DB } from "@/lib/db/client";
 import {
   LIBRARY_DEFAULTS,
   fromDoc,
@@ -8,28 +7,15 @@ import {
   type Hold,
   type Library,
   type Loan,
-  type MongoDoc,
+  type StoredDoc,
   type Role,
   type User,
 } from "@/lib/db/schema";
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/**
- * Connects to a dedicated MongoDB test database (TEST_MONGODB_URI or MONGODB_URI with a
- * separate db name so app data is never touched).
- */
 export async function createTestDb(): Promise<DB> {
-  const uri = process.env.TEST_MONGODB_URI ?? process.env.MONGODB_URI;
-  if (!uri) {
-    throw new Error("Set TEST_MONGODB_URI or MONGODB_URI to run MongoDB integration tests.");
-  }
-  const client = new MongoClient(uri);
-  await client.connect();
-  const dbName = process.env.TEST_MONGODB_DB ?? "library_test";
-  const db = wrapDb(client, client.db(dbName));
-  await ensureIndexes(db);
-  return db;
+  return createMemoryDb();
 }
 
 export async function resetDb(db: DB) {
@@ -53,7 +39,7 @@ let counter = 0;
 /** A library with the default rules unless overridden (14 days, 5 books, $0.25/day...). */
 export async function makeLibrary(db: DB, rules: Partial<Omit<Library, "id">> = {}): Promise<Library> {
   counter++;
-  const doc: MongoDoc<Library> = {
+  const doc: StoredDoc<Library> = {
     _id: newId(),
     ...LIBRARY_DEFAULTS,
     name: `Library ${counter}`,
@@ -69,7 +55,7 @@ export async function makeLibrary(db: DB, rules: Partial<Omit<Library, "id">> = 
 export async function makeUser(db: DB, libraryId: string, role: Role = "member", name?: string): Promise<User> {
   counter++;
   const now = new Date();
-  const doc: MongoDoc<User> = {
+  const doc: StoredDoc<User> = {
     _id: newId(),
     email: `user${counter}@test.local`,
     name: name ?? `User ${counter}`,
@@ -87,7 +73,7 @@ export async function makeUser(db: DB, libraryId: string, role: Role = "member",
 export async function makeBook(db: DB, libraryId: string, copyCount = 1, title?: string): Promise<Book> {
   counter++;
   const now = new Date();
-  const doc: MongoDoc<Book> = {
+  const doc: StoredDoc<Book> = {
     _id: newId(),
     libraryId,
     title: title ?? `Book ${counter}`,
@@ -108,7 +94,7 @@ export async function makeBook(db: DB, libraryId: string, copyCount = 1, title?:
   };
   await db.books.insertOne(doc);
   const lib = await db.libraries.findOne({ _id: libraryId });
-  const copyDocs: MongoDoc<Copy>[] = [];
+  const copyDocs: StoredDoc<Copy>[] = [];
   for (let i = 0; i < copyCount; i++) {
     counter++;
     copyDocs.push({
@@ -136,7 +122,7 @@ export async function makeLoan(db: DB, libraryId: string, bookId: string, userId
   const copy = activeCopies.find((c) => !busy.has(c._id));
   if (!copy) throw new Error("makeLoan: no free copy");
   const now = Date.now();
-  const doc: MongoDoc<Loan> = {
+  const doc: StoredDoc<Loan> = {
     _id: newId(),
     libraryId,
     bookId,
@@ -154,7 +140,7 @@ export async function makeLoan(db: DB, libraryId: string, bookId: string, userId
 
 /** Inserts a waiting hold with an explicit timestamp so queue order is deterministic. */
 export async function makeHold(db: DB, libraryId: string, bookId: string, userId: string, minutesAgo: number): Promise<Hold> {
-  const doc: MongoDoc<Hold> = {
+  const doc: StoredDoc<Hold> = {
     _id: newId(),
     libraryId,
     bookId,

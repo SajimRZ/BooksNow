@@ -25,44 +25,45 @@ The implementation checklist is maintained in [Feature Status](docs/FEATURE_STAT
 - **Search:** instant search across title, author, ISBN, genre, tags, publisher and copy barcodes, with filters and sorting.
 
 **Bonus**
-- **Deployed** on Vercel with a Neon Postgres database, plus a daily job for reminders and the demo reset.
+- **Supabase database** with server-only database access, plus a daily job for reminders and the demo reset.
 - **Authentication with roles:** admin, librarian and member, set per library and checked on the server for every action, not just hidden in the UI.
 - **AI features** (free, no API key): an "Ask the Librarian" chat that only recommends books the library has, natural-language "smart search", personal picks, and auto-written book descriptions. Each has a non-AI fallback.
 - **Extras:** several libraries with their own rules, fines, notifications, reports with CSV exports, an activity log, a public catalogue, four languages, dark mode and a mobile layout.
 
 ## Run it locally
 
-Requirements: **Node.js 20.9+** and a MongoDB database. Copy `.env.example` to `.env`, set `MONGODB_URI` and `AUTH_SECRET`, and generate an RSA key pair:
+Requirements: **Node.js 20.9+** and a Supabase project. Copy the Supabase settings from `.env.local` into your local environment, set `SUPABASE_SECRET_KEY` to the project server secret, and generate an RSA key pair:
 
 ```bash
 npm install
 npm run db:generate-rsa-keys
-# Add the generated RSA_* values to .env and protect RSA_PRIVATE_EXPONENT.
+# Add the generated RSA_* values to your local environment and protect RSA_PRIVATE_EXPONENT.
+# Apply supabase/migrations/20261231010000_app_documents.sql in the Supabase SQL Editor.
 npm run db:setup
 npm run dev
 ```
 
-Open http://localhost:3000 and pick a demo account. Database startup creates the required MongoDB indexes and seeds the sample library data if the database is empty.
+Open http://localhost:3000 and pick a demo account. This cutover starts with a fresh Supabase database and seeds the sample library data; it does not copy records from the old MongoDB database.
 
 | Command | What it does |
 | --- | --- |
-| `npm test` | Run the 60 automated tests |
+| `npm test` | Run the automated test suite |
 | `npm run lint` / `npm run typecheck` | Static checks |
 | `npm run build && npm start` | Production build |
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
 
-Configure `MONGODB_URI`, `AUTH_SECRET` (required in production), and the three `RSA_*` variables from `.env.example`. Generate a custom 2048-bit RSA key pair with `npm run db:generate-rsa-keys`, then place its output in your local environment. Back up `RSA_PRIVATE_EXPONENT` securely: losing it makes encrypted user fields unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
+Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, and the three `RSA_*` variables from `.env.example`. The publishable key is public; the Supabase secret and `RSA_PRIVATE_EXPONENT` must never be exposed in client code. Back up `RSA_PRIVATE_EXPONENT` securely: losing it makes encrypted user fields unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
 
-User email, name, and image fields are encrypted/decrypted by the custom RSA module. It follows the supplied textbook RSA example and is for the project requirement only; textbook RSA has no secure padding and must not be used to protect real production personal data.
+The app keeps Auth.js credentials/JWT sessions; it does not use Supabase Auth or Supabase's session-refresh middleware. All database operations run server-side using the Supabase secret key. User email, name, and image fields are encrypted/decrypted by the custom RSA module. It follows the supplied textbook RSA example and is for the project requirement only; textbook RSA has no secure padding and must not be used to protect real production personal data.
 
 ## Deploy
 
-1. Import the repo in Vercel and configure `MONGODB_URI`.
+1. Import the repo in Vercel and configure the Supabase URL, publishable key, and server-only secret.
 2. Set `AUTH_SECRET`, `RSA_PUBLIC_MODULUS`, `RSA_PUBLIC_EXPONENT`, `RSA_PRIVATE_EXPONENT`, and `CRON_SECRET`.
-3. Deploy. The build applies database migrations and loads sample data if the database is empty.
+3. Apply the SQL migration in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
 
 ## Tech
 
-Next.js 16 (App Router, Server Actions) · TypeScript · Tailwind CSS + shadcn/ui · MongoDB · Auth.js · Vitest · GitHub Actions · Vercel.
+Next.js 16 (App Router, Server Actions) · TypeScript · Tailwind CSS + shadcn/ui · Supabase Postgres · Auth.js · Vitest · GitHub Actions · Vercel.
 
-The business rules live in one module (`src/lib/library.ts`). MongoDB indexes protect key uniqueness constraints, and tests run against MongoDB.
+BooksNow retains its existing document-shaped domain API over a Supabase JSONB table to minimize behavior changes during the database swap. PostgreSQL constraints protect key uniqueness, and domain tests use an isolated in-memory store.

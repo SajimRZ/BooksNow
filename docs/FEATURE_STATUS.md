@@ -15,14 +15,14 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | Feature | Status | Implementation evidence |
 | --- | --- | --- |
 | 1. Login and registration | Implemented | Email/password registration and login, plus JWT session handling |
-| 2. Registration data encryption | Implemented (academic) | Custom textbook RSA encrypts/decrypts email, name, and image user fields |
+| 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
 | 3. Password hashing and salting | Missing | Passwords are currently stored and compared directly |
 | 5. Two-step authentication | Missing | No OTP or second verification factor |
-| 6. Key management | Missing | No key lifecycle module |
+| 6. Key management | Partial | Local key generation and environment-based storage exist; distribution and rotation do not |
 | 7. User and post/profile operations | Partial | Reviews support create/view/update; profile editing is absent |
-| 8. Encrypted critical data storage | Missing | Database data is not application-level encrypted |
+| 8. Encrypted critical data storage | Partial | Selected user fields are encrypted; passwords and other application records are not |
 | 9. Message authentication codes | Missing | No HMAC or CBC-MAC integrity verification |
-| 10. Exclusive asymmetric encryption | Missing | No RSA or ECC implementation |
+| 10. Exclusive asymmetric encryption | Partial (academic) | Custom textbook RSA exists for selected user fields; no ECC or secure RSA padding |
 | 11. Role-based access control | Implemented | Separate admin, librarian, and member permissions |
 | 12. Secure session management | Partial | JWT sessions and protected cookies exist; custom hijacking controls remain absent |
 
@@ -59,12 +59,12 @@ Changed files:
 
 Status: Implemented for the project brief; not production-secure.
 
-- User email, name, and image are encrypted before MongoDB writes and decrypted after reads through the users collection adapter.
+- User email, name, and image are encrypted before Supabase writes and decrypted after reads through the users collection adapter. The app has no contact-info field, and other user fields are not covered by this adapter.
 - Existing plaintext user fields are encrypted on database initialization.
 - Email lookup continues to work using deterministic textbook RSA ciphertext.
 - RSA modular arithmetic, key generation, encryption, and decryption are implemented in `src/lib/user-encryption.ts`; the platform secure random generator supplies prime candidates.
 - Key pairs are generated with `npm run db:generate-rsa-keys` and configured through `RSA_PUBLIC_MODULUS`, `RSA_PUBLIC_EXPONENT`, and `RSA_PRIVATE_EXPONENT`.
-- The private exponent is held in the environment, not MongoDB or source control.
+- The private exponent is held in the environment, not the database or source control.
 
 Security limitation: this follows the supplied reference's textbook RSA approach without OAEP or other secure padding. It is deterministic and malleable, so it does not provide production-grade confidentiality. Do not use it for real personal data.
 
@@ -78,11 +78,11 @@ Changed files:
 - `src/lib/db/schema.ts` - documented the boundary between plaintext app values and encrypted storage.
 - `tsconfig.json` - raised the target to ES2020 for native BigInt RSA arithmetic.
 - `tests/user-encryption.test.ts` - added encryption and storage round-trip tests.
-- `README.md` - added key setup, security warning, and corrected MongoDB setup instructions.
+- `README.md` - added key setup, security warning, and Supabase setup instructions.
 
 ### 3. Password hashing and salting
 
-Status: Missing
+Status: Partial
 
 The password field is stored directly and compared with the login input.
 
@@ -102,7 +102,13 @@ Authentication accepts only email and password. No TOTP, email, SMS, backup code
 
 Status: Missing
 
-No key generation, distribution, secure storage, rotation, or revocation module exists.
+`scripts/generate-rsa-keys.ts` generates keys, and environment variables keep the private exponent out of the database and source control. Key distribution, rotation, revocation, and a managed key lifecycle are absent.
+
+Relevant files:
+
+- `scripts/generate-rsa-keys.ts`
+- `.env.example`
+- `src/lib/user-encryption.ts`
 
 ### 7. Create, view, and edit posts and profiles
 
@@ -115,9 +121,9 @@ Status: Partial
 
 ### 8. Encrypted critical data storage
 
-Status: Missing
+Status: Partial
 
-User information and application records are stored in MongoDB in plain application fields. No field-level or record-level encryption exists.
+User information and application records are stored in Supabase Postgres in application fields. User email, name, and image are encrypted at rest, but passwords and other application records are not application-level encrypted. This does not satisfy the requirement to protect all critical data.
 
 Relevant files:
 
@@ -132,9 +138,15 @@ No HMAC, CBC-MAC, digital signature, or persisted integrity tag implementation e
 
 ### 10. Exclusive asymmetric encryption
 
-Status: Missing
+Status: Partial (academic)
 
-No RSA or ECC implementation exists. This requirement is currently not satisfied.
+Custom textbook RSA arithmetic is implemented without an imported encryption library and protects selected user fields. It has no secure padding, and ECC is not implemented. The deterministic, malleable ciphertext is not production-secure.
+
+Relevant files:
+
+- `src/lib/user-encryption.ts`
+- `scripts/generate-rsa-keys.ts`
+- `tests/user-encryption.test.ts`
 
 ### 11. Role-based access control
 

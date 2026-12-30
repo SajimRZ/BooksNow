@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { z } from "zod";
 import { DEMO_MODE } from "@/auth";
 import { getDb, newId } from "@/lib/db/client";
-import { LIBRARY_DEFAULTS, type Library, type MongoDoc } from "@/lib/db/schema";
+import { LIBRARY_DEFAULTS, type Library, type StoredDoc } from "@/lib/db/schema";
 import { seed } from "@/lib/db/seed";
 import { LibraryError } from "@/lib/library";
 import { ActionError, authorize } from "@/lib/session";
@@ -84,7 +84,7 @@ export async function createLibrary(input: z.input<typeof newLibraryInput>) {
     const clash = await db.libraries.findOne({ $or: [{ code: d.code }, { slug }] });
     if (clash) throw new LibraryError(clash.code === d.code ? "errors.prefixTaken" : "errors.libraryExists", { code: d.code });
     const now = new Date();
-    const lib: MongoDoc<Library> = {
+    const lib: StoredDoc<Library> = {
       _id: newId(),
       ...LIBRARY_DEFAULTS,
       name: d.name,

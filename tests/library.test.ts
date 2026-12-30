@@ -22,7 +22,7 @@ import { generateReminders } from "@/lib/reminders";
 import { DAY, makeBook, makeHold, makeLibrary, makeLoan, makeUser, openLoans, resetDb } from "./helpers/db";
 import type { DB } from "@/lib/db/client";
 
-// Point the library code at the dedicated MongoDB test database instead of the app database.
+// Use the isolated in-memory document store rather than a live Supabase project.
 vi.mock("@/lib/db/client", async () => {
   const actual = await vi.importActual<typeof import("@/lib/db/client")>("@/lib/db/client");
   const { createTestDb } = await import("./helpers/db");

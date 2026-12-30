@@ -10,7 +10,7 @@ import {
   type Fine,
   type Library,
   type Loan,
-  type MongoDoc,
+  type StoredDoc,
 } from "@/lib/db/schema";
 import { overdueFineCents } from "@/lib/money";
 import { notify } from "@/lib/reminders";
@@ -26,7 +26,7 @@ const money = (cents: number, lib: Pick<Library, "currency">) => ({ cents, curre
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Lightweight in-process mutex keyed by entity ID (complements MongoDB's partial unique index
+// Lightweight in-process mutex keyed by entity ID (complements the database's partial unique index
 // on open loans so concurrent requests on the same book or library serialize cleanly).
 const locks = new Map<string, Promise<unknown>>();
 async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -79,7 +79,7 @@ export function withAvailability<T extends { totalCopies: number; activeLoans: n
   return { ...b, available: Math.max(0, b.totalCopies - b.activeLoans - b.readyHolds) };
 }
 
-export async function hydrateBookList(db: DB, docs: MongoDoc<Book>[]): Promise<BookListItem[]> {
+export async function hydrateBookList(db: DB, docs: StoredDoc<Book>[]): Promise<BookListItem[]> {
   if (!docs.length) return [];
   const bookIds = docs.map((d) => d._id);
   const [copyCounts, loanStats, holdCounts, reviewStats] = await Promise.all([
@@ -469,7 +469,7 @@ async function chargeFine(
   f: { userId: string; loanId?: string | null; amountCents: number; reason: "overdue" | "lost" | "damaged"; note?: string | null; about: StoredText },
 ): Promise<Fine | null> {
   if (f.amountCents <= 0) return null;
-  const doc: MongoDoc<Fine> = {
+  const doc: StoredDoc<Fine> = {
     _id: newId(),
     libraryId: lib.id,
     userId: f.userId,
@@ -560,7 +560,7 @@ export async function borrowBook({
     }
 
     const now = new Date();
-    const loanDoc: MongoDoc<Loan> = {
+    const loanDoc: StoredDoc<Loan> = {
       _id: newId(),
       libraryId,
       bookId,
@@ -860,7 +860,7 @@ export async function addCopies({
       const lib = await getLibrary(db, libraryId);
       const barcodes = await nextBarcodes(db, lib, count);
       const now = new Date();
-      const docs: MongoDoc<Copy>[] = barcodes.map((barcode) => ({
+      const docs: StoredDoc<Copy>[] = barcodes.map((barcode) => ({
         _id: newId(),
         bookId,
         barcode,
@@ -921,7 +921,7 @@ export async function updateCopy({
       const onLoan = await db.loans.findOne({ copyId, returnedAt: null });
       if (onLoan) throw new LibraryError("errors.copyOnLoan", { barcode: copy.barcode });
     }
-    const patch: Partial<MongoDoc<Copy>> = {};
+    const patch: Partial<StoredDoc<Copy>> = {};
     if (condition && condition !== copy.condition) patch.condition = condition;
     if (status && status !== copy.status) patch.status = status;
     if (note !== undefined && (note || null) !== copy.note) patch.note = note || null;

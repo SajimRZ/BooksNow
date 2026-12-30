@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getDb, newId } from "@/lib/db/client";
-import { COPY_CONDITION_VALUES, COPY_STATUS_VALUES, fromDoc, type Book, type MongoDoc } from "@/lib/db/schema";
+import { COPY_CONDITION_VALUES, COPY_STATUS_VALUES, fromDoc, type Book, type StoredDoc } from "@/lib/db/schema";
 import { addCopies, LibraryError, updateCopy } from "@/lib/library";
 import { authorize } from "@/lib/session";
 import { bookInput, type BookInput } from "@/lib/validation";
@@ -26,7 +26,7 @@ export async function createBook(input: BookInput) {
     const { copies: count, ...data } = bookInput.parse(input);
     const db = await getDb();
     const now = new Date();
-    const doc: MongoDoc<Book> = {
+    const doc: StoredDoc<Book> = {
       _id: newId(),
       ...data,
       libraryId: user.library.id,
@@ -208,7 +208,7 @@ export async function importBooksCsv(csv: string) {
 
     const db = await getDb();
     const now = new Date();
-    const docs: MongoDoc<Book>[] = valid.map((item) => {
+    const docs: StoredDoc<Book>[] = valid.map((item) => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { copies: _c, ...b } = item;
       return {

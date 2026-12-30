@@ -203,10 +203,10 @@ export type Activity = {
   createdAt: Date;
 };
 
-/** MongoDB document shape: uses UUID string `_id` instead of `id`. */
-export type MongoDoc<T extends { id: string }> = Omit<T, "id"> & { _id: string };
+/** Persisted document shape: uses UUID string `_id` instead of app-facing `id`. */
+export type StoredDoc<T extends { id: string }> = Omit<T, "id"> & { _id: string };
 
-/** Converts a MongoDB document (`_id`) into an app object (`id`). */
+/** Converts a stored document (`_id`) into an app object (`id`). */
 export type WithAppId<D> = D extends { _id: infer I } ? Omit<D, "_id"> & { id: I } : D;
 
 export function fromDoc<D extends { _id: string }>(doc: D): WithAppId<D>;
@@ -222,5 +222,5 @@ export function fromDocs<D extends { _id: string }>(docs: D[]): WithAppId<D>[] {
 }
 
 export function isDuplicateKeyError(err: unknown): boolean {
-  return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === 11000;
+  return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "23505";
 }

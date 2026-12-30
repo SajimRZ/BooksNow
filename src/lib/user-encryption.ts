@@ -284,10 +284,10 @@ export function protectUserCollection<T extends object>(collection: T): T {
               if (cursorProperty === "toArray" && typeof cursorMethod === "function") {
                 return async (...cursorArgs: unknown[]) => {
                   const documents: unknown = await Reflect.apply(cursorMethod, cursorTarget, cursorArgs);
-                  if (!Array.isArray(documents)) throw new Error("MongoDB user cursor returned an invalid result.");
+                  if (!Array.isArray(documents)) throw new Error("The user cursor returned an invalid result.");
                   return documents.map((doc: unknown) => {
                     if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-                      throw new Error("MongoDB returned an invalid user document.");
+                      throw new Error("The database returned an invalid user document.");
                     }
                     return decodeUserFields(doc as Record<string, unknown>);
                   });

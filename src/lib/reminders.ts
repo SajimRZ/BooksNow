@@ -1,7 +1,7 @@
 // Notifications and the daily reminder job. Deliberately free of `server-only` so the seed
 // script can run the same job to give the demo realistic notifications.
 import { newId, type DB } from "@/lib/db/client";
-import { fromDoc, isDuplicateKeyError, type MongoDoc, type Notification, type NotificationKind } from "@/lib/db/schema";
+import { fromDoc, isDuplicateKeyError, type StoredDoc, type Notification, type NotificationKind } from "@/lib/db/schema";
 import { emailConfigured, isDeliverable, sendEmail } from "@/lib/email";
 import { daysLate, overdueFineCents } from "@/lib/money";
 import { english, stored, type StoredText } from "@/i18n/stored";
@@ -25,7 +25,7 @@ export type NewNotification = {
  * stored as message keys (shown in each reader's language) plus an English copy for email.
  */
 export async function notify(db: DB, { title, body, href = null, ...n }: NewNotification): Promise<Notification | undefined> {
-  const doc: MongoDoc<Notification> = {
+  const doc: StoredDoc<Notification> = {
     _id: newId(),
     ...n,
     href,
@@ -128,7 +128,7 @@ export async function deliverPendingEmails(db: DB, { since = new Date(Date.now()
 
   const sendable = notes
     .map((n) => ({ n, user: userMap.get(n.userId), library: libMap.get(n.libraryId) }))
-    .filter((p): p is { n: MongoDoc<Notification>; user: NonNullable<typeof p.user>; library: string } => Boolean(p.user && p.library && isDeliverable(p.user.email)))
+    .filter((p): p is { n: StoredDoc<Notification>; user: NonNullable<typeof p.user>; library: string } => Boolean(p.user && p.library && isDeliverable(p.user.email)))
     .slice(0, limit);
 
   const appUrl = process.env.APP_URL ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "");

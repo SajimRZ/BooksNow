@@ -18,15 +18,17 @@ Short notes on the choices behind BooksNow, what they cost, and what I'd do next
 
 **All business rules in one module (`src/lib/library.ts`).** Pages and actions never write loans or fines themselves; they call functions like `borrowBook`, `returnLoan` or `markLoanLost`. That keeps the rules in one place, makes them testable without a browser, and means the UI can't bypass them.
 
-**Correctness under concurrency.** Borrowing, returning and holds run in a transaction that locks the book row (`SELECT … FOR UPDATE`), so two people can't take the last copy at once. The holds queue is re-evaluated inside the same transaction whenever a copy frees up.
+**Correctness under concurrency.** Borrowing uses an in-process mutex and the database has a partial unique index preventing duplicate open loans for one copy. Cross-instance transaction locking is not implemented; it should be added before running concurrent production writers.
 
 **Tenant isolation is enforced on the server, twice.** The current library comes from the session (a cookie, validated against the user's memberships on every request), and every domain function takes a `libraryId` and checks that the book, loan, hold or fine belongs to it. A book from another library is simply "not found". Tests cover this.
 
 **Permissions are data.** `PERMISSIONS` maps actions to roles, and every action, API route and page checks `can(role, permission)` against the role in the current library. Hiding a button is never the only line of defence.
 
-**Postgres everywhere, with zero setup locally.** Production uses Neon. Locally, and in tests, the same schema and SQL run on PGlite (Postgres compiled to WebAssembly), so `npm install && npm run dev` works with no database to install, and tests exercise real SQL, transactions and locks instead of mocks.
+**Supabase Postgres behind a document compatibility layer.** The app currently stores its existing collection-shaped records as JSONB rows in `public.app_documents`, preserving the application API while replacing MongoDB. The service secret is server-only; Row Level Security is enabled with no public policies. Auth.js remains responsible for login and session cookies, so Supabase Auth's SSR middleware is not used.
 
-**Migrations that are safe on live data.** Moving from one library to many added required columns to tables that already had rows in production. The generated migration would have failed, so I edited it: add the columns as nullable, create the first library from the existing data, turn each counted copy into a barcoded copy, attach every loan to a distinct copy, then make the columns required. A test runs the real migration files over data in the old format to prove it.
+**Fresh database cutover.** The Supabase migration creates the JSONB store and the key uniqueness indexes. The app seeds demo content when the database is empty. Existing MongoDB records are intentionally not copied; importing them requires a separate verified migration.
+
+**Compatibility versus query efficiency.** Existing Mongo-style query behavior is implemented in a server-side adapter and currently evaluates filters after loading each collection. This keeps the UI and domain rules stable during cutover, but is not designed for large datasets; a normalized relational schema and server-side queries are the next step for production scale.
 
 **Background work without a job server.** A single daily Vercel Cron route creates reminders, expires uncollected reservations and resets the demo. Reminders carry a unique dedupe key, so running the job twice (or retrying after a failure) never double-notifies. Holds also self-heal lazily: any page that touches a book processes its queue first.
 
@@ -44,9 +46,8 @@ Short notes on the choices behind BooksNow, what they cost, and what I'd do next
 
 ## Quality
 
-- 60 Vitest tests over the domain rules, tenancy, fines, the public catalogue, translations, reminders, reports, seed and migrations, running against a real in-memory Postgres in about 3 seconds.
-- GitHub Actions runs lint, typecheck, a production build, and the tests twice: on the embedded database and on a real Postgres server through the production driver. The second run exists because a raw SQL fragment with a JavaScript `Date` worked on the embedded database but not on Neon; this catches that class of bug before it ships.
-- The deploy guard fails a Vercel build without `DATABASE_URL`, instead of shipping a site that crashes on first load.
+- Vitest domain tests run against an isolated in-memory document store; database connectivity still needs verification against the configured Supabase project.
+- Production setup requires the SQL migration and a server-only Supabase secret key; the app fails explicitly when either is missing.
 
 ## What I'd do next
 

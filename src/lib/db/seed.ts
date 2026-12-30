@@ -10,7 +10,7 @@ import {
   type Hold,
   type Library,
   type Loan,
-  type MongoDoc,
+  type StoredDoc,
   type Review,
   type Role,
   type User,
@@ -36,7 +36,7 @@ export const DEMO_USERS: { email: string; name: string }[] = [
   { email: "aisha@example.com", name: "Aisha Khan" },
 ];
 
-const LIBRARIES: Omit<MongoDoc<Library>, "_id" | "createdAt">[] = [
+const LIBRARIES: Omit<StoredDoc<Library>, "_id" | "createdAt">[] = [
   {
     ...LIBRARY_DEFAULTS,
     slug: "central",
@@ -232,7 +232,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   async function stock(slug: "central" | "riverside", titles: string[], copiesFor: (title: string, original: number) => number, librarianEmail: string) {
     const library = lib[slug];
     const shelfCounter: Record<string, number> = {};
-    const rows: MongoDoc<Book>[] = SEED_BOOKS.filter((b) => titles.includes(b.title)).map((b) => {
+    const rows: StoredDoc<Book>[] = SEED_BOOKS.filter((b) => titles.includes(b.title)).map((b) => {
       const m = META[b.title] ?? {};
       const code = GENRE_SHELF[b.genre] ?? "GN";
       shelfCounter[code] = (shelfCounter[code] ?? 0) + 1;
@@ -260,7 +260,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
     await db.books.insertMany(rows);
     const inserted = rows.map((b) => fromDoc(b));
     let n = 0;
-    const copyRows: MongoDoc<Copy>[] = [];
+    const copyRows: StoredDoc<Copy>[] = [];
     for (const b of inserted) {
       const original = SEED_BOOKS.find((s) => s.title === b.title)!.copies;
       for (let i = 0; i < copiesFor(b.title, original); i++) {
@@ -289,7 +289,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   const riverside = await stock("riverside", RIVERSIDE_TITLES, (t) => (["The Hobbit", "Dune", "Atomic Habits"].includes(t) ? 2 : 1), "noah@example.com");
 
   // A worn-out copy that was withdrawn, and one that went missing (with a paid lost-item fee).
-  const extraCopyDocs: MongoDoc<Copy>[] = [
+  const extraCopyDocs: StoredDoc<Copy>[] = [
     {
       _id: newId(),
       bookId: central.byTitle.get("The Hobbit")!.id,
@@ -315,7 +315,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   const extraCopies = extraCopyDocs.map((c) => fromDoc(c));
 
   // --- Loans
-  const allLoans: MongoDoc<Loan>[] = [];
+  const allLoans: StoredDoc<Loan>[] = [];
   const cursor = new Map<string, number>(); // round-robin copy assignment for history
 
   function history(stocked: typeof central, members: User[], count: number, popular: string[], loanDays: number, issuer: string) {
@@ -407,7 +407,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   const insertedLoans = allLoans.map((l) => fromDoc(l));
 
   // --- Fines: charge late returns by each library's rules. Older ones are settled.
-  const fineRows: MongoDoc<Fine>[] = [];
+  const fineRows: StoredDoc<Fine>[] = [];
   const libById = new Map(libs.map((l) => [l.id, l]));
   const staffOf = (libraryId: string) => user(libraryId === central.library.id ? "librarian@example.com" : "noah@example.com").id;
   for (const l of insertedLoans) {
@@ -492,7 +492,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   // --- Waitlists
   const phm = central.byTitle.get("Project Hail Mary")!;
   const hobbitRiv = riverside.byTitle.get("The Hobbit")!;
-  const readyDoc: MongoDoc<Hold> = {
+  const readyDoc: StoredDoc<Hold> = {
     _id: newId(),
     libraryId: riverside.library.id,
     bookId: hobbitRiv.id,
@@ -559,7 +559,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   });
 
   // --- Reviews (Central only; Riverside is newer)
-  const reviewRows: MongoDoc<Review>[] = [];
+  const reviewRows: StoredDoc<Review>[] = [];
   const seen = new Set<string>();
   const centralMembers = membersOf("central");
   for (let i = 0; i < 70; i++) {
@@ -582,7 +582,7 @@ export async function seed(db: DB, { reset = false }: { reset?: boolean } = {}) 
   // --- Activity log derived from the data above.
   const userName = new Map(people.map((u) => [u.id, u.name ?? u.email]));
   const bookTitle = new Map([...central.books, ...riverside.books].map((b) => [b.id, b.title]));
-  const events: MongoDoc<Activity>[] = [];
+  const events: StoredDoc<Activity>[] = [];
   for (const l of insertedLoans) {
     events.push({
       _id: newId(),
