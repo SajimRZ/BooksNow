@@ -68,8 +68,11 @@ export const LIBRARY_DEFAULTS = {
 
 export type User = {
   id: string;
+  /** Plaintext in application code; the users collection adapter encrypts it at rest. */
   email: string;
+  /** Plaintext in application code; the users collection adapter encrypts it at rest. */
   name: string | null;
+  /** Plaintext in application code; the users collection adapter encrypts it at rest. */
   image: string | null;
   /** Stored in plaintext for now (custom hashing/salting to be implemented from scratch). Null for accounts created before passwords were introduced. */
   passwordHash: string | null;

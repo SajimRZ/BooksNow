@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:setup": "tsx scripts/db-setup.ts",
-    "db:reset": "tsx scripts/db-setup.ts --reset"
+    "db:reset": "tsx scripts/db-setup.ts --reset",
+    "db:generate-rsa-keys": "tsx scripts/generate-rsa-keys.ts"
   },
   "dependencies": {
     "@zxing/browser": "^0.2.1",

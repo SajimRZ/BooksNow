@@ -32,14 +32,17 @@ The implementation checklist is maintained in [Feature Status](docs/FEATURE_STAT
 
 ## Run it locally
 
-Requirements: **Node.js 20.9+**. No database or accounts needed.
+Requirements: **Node.js 20.9+** and a MongoDB database. Copy `.env.example` to `.env`, set `MONGODB_URI` and `AUTH_SECRET`, and generate an RSA key pair:
 
 ```bash
 npm install
+npm run db:generate-rsa-keys
+# Add the generated RSA_* values to .env and protect RSA_PRIVATE_EXPONENT.
+npm run db:setup
 npm run dev
 ```
 
-Open http://localhost:3000 and pick a demo account. Without a `DATABASE_URL`, the app starts an embedded Postgres (PGlite) in `./.data`, creates the tables and loads sample data.
+Open http://localhost:3000 and pick a demo account. Database startup creates the required MongoDB indexes and seeds the sample library data if the database is empty.
 
 | Command | What it does |
 | --- | --- |
@@ -48,16 +51,18 @@ Open http://localhost:3000 and pick a demo account. Without a `DATABASE_URL`, th
 | `npm run build && npm start` | Production build |
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
 
-Optional settings: `MONGODB_URI` for MongoDB, `AUTH_SECRET` (required in production), `CRON_SECRET` for the daily job, `RESEND_API_KEY` / `EMAIL_FROM` for email reminders, and `DEBUG_SESSION_TIMEOUT_SECONDS` to override the JWT session timeout (default: 30 days).
+Configure `MONGODB_URI`, `AUTH_SECRET` (required in production), and the three `RSA_*` variables from `.env.example`. Generate a custom 2048-bit RSA key pair with `npm run db:generate-rsa-keys`, then place its output in your local environment. Back up `RSA_PRIVATE_EXPONENT` securely: losing it makes encrypted user fields unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
+
+User email, name, and image fields are encrypted/decrypted by the custom RSA module. It follows the supplied textbook RSA example and is for the project requirement only; textbook RSA has no secure padding and must not be used to protect real production personal data.
 
 ## Deploy
 
-1. Import the repo in Vercel and add a free Neon Postgres database (`DATABASE_URL`).
-2. Set `AUTH_SECRET` and `CRON_SECRET`.
+1. Import the repo in Vercel and configure `MONGODB_URI`.
+2. Set `AUTH_SECRET`, `RSA_PUBLIC_MODULUS`, `RSA_PUBLIC_EXPONENT`, `RSA_PRIVATE_EXPONENT`, and `CRON_SECRET`.
 3. Deploy. The build applies database migrations and loads sample data if the database is empty.
 
 ## Tech
 
-Next.js 16 (App Router, Server Actions) · TypeScript · Tailwind CSS + shadcn/ui · PostgreSQL with Drizzle ORM · Auth.js · Vitest · GitHub Actions · Vercel.
+Next.js 16 (App Router, Server Actions) · TypeScript · Tailwind CSS + shadcn/ui · MongoDB · Auth.js · Vitest · GitHub Actions · Vercel.
 
-The business rules live in one module (`src/lib/library.ts`) and run inside database transactions, so two people can't take the last copy at once. Tests run against a real Postgres, and CI runs lint, typecheck, the tests (twice: embedded and server Postgres) and a production build on every push.
+The business rules live in one module (`src/lib/library.ts`). MongoDB indexes protect key uniqueness constraints, and tests run against MongoDB.

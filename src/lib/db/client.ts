@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MongoClient, type Collection, type Db } from "mongodb";
+import { encryptExistingUserFields, protectUserCollection } from "@/lib/user-encryption";
 import type {
   Activity,
   Book,
@@ -36,11 +37,12 @@ export function newId(): string {
 }
 
 export function wrapDb(client: MongoClient, db: Db): DB {
+  const users = db.collection<MongoDoc<User>>("users");
   return {
     db,
     client,
     libraries: db.collection<MongoDoc<Library>>("libraries"),
-    users: db.collection<MongoDoc<User>>("users"),
+    users: protectUserCollection(users),
     memberships: db.collection<MongoDoc<Membership>>("memberships"),
     books: db.collection<MongoDoc<Book>>("books"),
     copies: db.collection<MongoDoc<Copy>>("copies"),
@@ -128,6 +130,7 @@ async function createDb(): Promise<DB> {
   await client.connect();
   const db = wrapDb(client, client.db(resolveDbName(uri)));
   await ensureIndexes(db);
+  await encryptExistingUserFields(db.users);
 
   const { seedIfEmpty } = await import("./seed");
   await seedIfEmpty(db);
