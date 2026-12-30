@@ -4,6 +4,7 @@ import { getDb } from "@/lib/db/client";
 import { fromDoc } from "@/lib/db/schema";
 import { getSessionTimeoutSeconds, isSessionExpired } from "@/lib/auth-session";
 import { verifyAndUpsertGoogleUser } from "@/lib/google-auth";
+import { verifyPassword } from "@/lib/password-hash";
 
 /** `false` turns off demo resets (the nightly job and the button in Library settings). */
 export const DEMO_MODE = process.env.DEMO_MODE !== "false";
@@ -32,7 +33,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const user = fromDoc(await db.users.findOne({ email }));
         if (!user?.passwordHash) return null;
 
-        const valid = password === user.passwordHash;
+        const valid = verifyPassword(password, user.passwordHash);
         if (!valid) return null;
 
         return { id: user.id, email: user.email, name: user.name, image: user.image };

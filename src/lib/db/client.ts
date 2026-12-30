@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Activity, Book, Copy, Fine, Hold, Library, Loan, Membership, Notification, Review, User } from "./schema";
 import type { StoredDoc } from "./schema";
 import { encryptExistingUserFields, protectUserCollection } from "@/lib/user-encryption";
+import { hashExistingPasswords } from "@/lib/password-hash";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import {
   createDocumentCollections,
@@ -57,6 +58,7 @@ async function createDb(): Promise<DB> {
   const { store } = createDocumentCollections(supabase);
   const rawUsers = new DocumentCollection<StoredDoc<User>>("users", store);
   await encryptExistingUserFields(rawUsers);
+  await hashExistingPasswords(rawUsers);
   const db = wrapStore(store, supabase, true);
 
   const { seedIfEmpty } = await import("./seed");
