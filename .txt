@@ -1,0 +1,27 @@
+CSE447 Lab Project
+
+Develop/reuse existing system/app/webpage with the following features:
+
+1. The system must include Login and Registration modules for secure user authentication and account management.
+
+2. During registration, all user information (e.g., username, email, contact info) must be encrypted before storage and decrypted upon retrieval.
+
+3. Passwords must be hashed and salted before storage.
+
+5. A verification function must enforce two-step authentication, validating both primary credentials and a second factor before granting access.
+
+6. A Key Management Module must handle key generation, distribution, storage, and rotation.
+
+7. Users must be able to create, view, and edit posts and view or update profiles, with all data automatically encrypted before storage and decrypted on retrieval.
+
+8. All critical data (user information, posts, keys, etc.) must be stored in encrypted form to prevent plaintext access even if the database is compromised.
+
+9. Message Authentication Codes (MAC) such as CBC-MAC or HMAC must verify data integrity and detect unauthorized modifications.
+
+10. The system must exclusively use asymmetric encryption algorithms (e.g., RSA and ECC); symmetric encryption is not allowed.
+
+11. Role-Based Access Control (RBAC) must define separate privileges for administrators and regular users to restrict sensitive operations.
+
+12. Secure session management must protect authentication tokens and prevent session hijacking.
+
+Note: All encryption algorithms must be implemented from scratch. Using built-in encryption functions or methods provided by frameworks such as Laravel, Flask, or similar is not allowed.

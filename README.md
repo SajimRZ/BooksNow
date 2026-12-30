@@ -16,6 +16,8 @@ Pick a demo account on the login page (one click, no password). The data resets 
 
 ## How it meets the brief
 
+The implementation checklist is maintained in [Feature Status](docs/FEATURE_STATUS.md).
+
 **Core**
 - **Book management:** add, edit and delete books with title, author, ISBN, genre, tags, year, publisher, pages, language, description, cover and shelf. Each book has barcoded copies with a condition and status. CSV import and export. Typing or scanning an ISBN fills in the details from Open Library.
 - **Check-in / check-out:** members borrow and return their own books; librarians lend to any member and check books in at the desk by scanning or typing a barcode. Due dates, renewals, waitlists with reserved copies, and automatic late fees.
@@ -46,7 +48,7 @@ Open http://localhost:3000 and pick a demo account. Without a `DATABASE_URL`, th
 | `npm run build && npm start` | Production build |
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
 
-Optional settings live in [`.env.example`](.env.example): `DATABASE_URL` for a hosted Postgres, `AUTH_SECRET` (required in production), `CRON_SECRET` for the daily job, and `RESEND_API_KEY` / `EMAIL_FROM` for email reminders.
+Optional settings: `MONGODB_URI` for MongoDB, `AUTH_SECRET` (required in production), `CRON_SECRET` for the daily job, `RESEND_API_KEY` / `EMAIL_FROM` for email reminders, and `DEBUG_SESSION_TIMEOUT_SECONDS` to override the JWT session timeout (default: 30 days).
 
 ## Deploy
 

@@ -16,13 +16,13 @@ export default async function SignupPage() {
   const { t } = await getI18n();
 
   return (
-    <div className="flex min-h-dvh items-center justify-center px-4 py-12 sm:px-8">
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-8 px-4 py-12 sm:px-8">
       <div className="absolute top-4 right-4">
         <LanguageSwitcher withLabel />
       </div>
-      <Logo href="/login" className="mb-8" />
+      <Logo href="/login" />
       <SignupCard />
-      <p className="mt-6 text-center text-xs text-muted-foreground">
+      <p className="text-center text-xs text-muted-foreground">
         {t("signup.alreadyHaveAccount")}{" "}
         <Link href="/login" className="font-medium text-primary underline-offset-4 hover:underline">
           {t("login.signIn")}

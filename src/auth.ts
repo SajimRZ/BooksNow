@@ -2,11 +2,13 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { getDb } from "@/lib/db/client";
 import { fromDoc } from "@/lib/db/schema";
+import { getSessionTimeoutSeconds, isSessionExpired } from "@/lib/auth-session";
 
 /** `false` turns off demo resets (the nightly job and the button in Library settings). */
 export const DEMO_MODE = process.env.DEMO_MODE !== "false";
 
 const PROVIDER = "credentials";
+const SESSION_TIMEOUT_SECONDS = getSessionTimeoutSeconds();
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   // Sign-in is by email + password. New accounts are created on the sign-up page.
@@ -38,14 +40,19 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   secret:
     process.env.AUTH_SECRET ??
     (process.env.NODE_ENV !== "production" ? "dev-only-insecure-secret-change-me-in-production" : undefined),
-  session: { strategy: "jwt" },
+  session: { strategy: "jwt", maxAge: SESSION_TIMEOUT_SECONDS },
   pages: { signIn: "/login" },
   callbacks: {
     jwt({ token, user, account }) {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (isSessionExpired(token.iat, SESSION_TIMEOUT_SECONDS, nowSeconds)) return null;
+
       if (user && account) {
         // Sign-in: store who it is and how they signed in.
         token.uid = user.id;
         token.provider = account.provider;
+        token.iat = nowSeconds;
+        token.exp = nowSeconds + SESSION_TIMEOUT_SECONDS;
       }
       return token.uid && token.provider === PROVIDER ? token : null;
     },
