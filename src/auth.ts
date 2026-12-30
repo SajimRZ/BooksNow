@@ -5,6 +5,7 @@ import { fromDoc } from "@/lib/db/schema";
 import { getSessionTimeoutSeconds, isSessionExpired } from "@/lib/auth-session";
 import { verifyAndUpsertGoogleUser } from "@/lib/google-auth";
 import { verifyPassword } from "@/lib/password-hash";
+import { verifySecondFactor } from "@/lib/two-factor";
 
 /** `false` turns off demo resets (the nightly job and the button in Library settings). */
 export const DEMO_MODE = process.env.DEMO_MODE !== "false";
@@ -36,7 +37,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const valid = verifyPassword(password, user.passwordHash);
         if (!valid) return null;
 
-        return { id: user.id, email: user.email, name: user.name, image: user.image };
+        return {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          image: user.image,
+          totpEnabled: Boolean(user.totpEnabled),
+        };
       },
     }),
     Credentials({
@@ -59,21 +66,27 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   session: { strategy: "jwt", maxAge: SESSION_TIMEOUT_SECONDS },
   pages: { signIn: "/login" },
   callbacks: {
-    jwt({ token, user, account }) {
+    async jwt({ token, user, account, trigger, session }) {
       const nowSeconds = Math.floor(Date.now() / 1000);
       if (isSessionExpired(token.iat, SESSION_TIMEOUT_SECONDS, nowSeconds)) return null;
 
       if (user && account) {
-        // Sign-in: store who it is and how they signed in.
+        // Sign-in: always require second-factor verification before granting access (Feature 5).
         token.uid = user.id;
         token.provider = account.provider;
+        token.twoFactorVerified = false;
         token.iat = nowSeconds;
         token.exp = nowSeconds + SESSION_TIMEOUT_SECONDS;
+      } else if (trigger === "update" && session && typeof session === "object" && "totpCode" in session && token.uid) {
+        const verified = await verifySecondFactor(String(token.uid), String((session as { totpCode?: unknown }).totpCode ?? ""));
+        if (verified) token.twoFactorVerified = true;
       }
+
       return token.uid && ALLOWED_PROVIDERS.has(String(token.provider)) ? token : null;
     },
     session({ session, token }) {
       if (token.uid) session.user.id = token.uid as string;
+      session.user.twoFactorVerified = token.twoFactorVerified !== false;
       return session;
     },
   },

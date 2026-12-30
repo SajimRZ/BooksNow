@@ -76,6 +76,10 @@ export type User = {
   image: string | null;
   /** Salted SHA-256 password hash (`<saltHex>:<iterations>:<hashHex>`). Null for passwordless/Google accounts. */
   passwordHash: string | null;
+  /** Plaintext Base32 TOTP secret in app code; encrypted at rest by the users collection adapter. */
+  totpSecret?: string | null;
+  /** When true, sign-in requires a valid second-factor TOTP code before access is granted. */
+  totpEnabled?: boolean;
   isDemo: boolean;
   lastSeenAt: Date | null;
   createdAt: Date;

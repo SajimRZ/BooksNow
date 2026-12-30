@@ -20,11 +20,6 @@ export function LoginCard() {
         <CardDescription>{t("login.signIn")}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
-        {state?.error && (
-          <div className="text-sm text-destructive" role="alert">
-            {state.error}
-          </div>
-        )}
         <form action={formAction} className="space-y-3">
           <div className="grid gap-2">
             <Label htmlFor="email">{t("login.email")}</Label>
@@ -45,6 +40,11 @@ export function LoginCard() {
             {t("login.signUp")}
           </a>
         </p>
+        {state?.error && (
+          <p className="text-center text-sm text-red-600 dark:text-red-400" role="alert">
+            {state.error}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

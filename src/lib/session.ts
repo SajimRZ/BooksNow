@@ -6,7 +6,7 @@ import { auth } from "@/auth";
 import { getDb } from "@/lib/db/client";
 import { fromDoc, type Library, type Role } from "@/lib/db/schema";
 import { can, type Permission } from "@/lib/permissions";
-import { LIBRARY_COOKIE } from "@/lib/tenancy";
+import { ensureDefaultMembership, LIBRARY_COOKIE } from "@/lib/tenancy";
 import { AppError } from "@/lib/errors";
 
 export type LibraryChoice = { id: string; name: string; tagline: string | null; role: Role };
@@ -16,6 +16,7 @@ export type CurrentUser = {
   name: string;
   email: string;
   image: string | null;
+  totpEnabled: boolean;
   /** Role in the current library. */
   role: Role;
   /** The library the user is working in (chosen with the switcher, stored in a cookie). */
@@ -42,11 +43,17 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const session = await auth();
   const uid = session?.user?.id;
   if (!uid) return null;
+  // Enforce Feature 5: never grant access while second-factor verification is pending.
+  if (session.user.twoFactorVerified === false) return null;
   const db = await getDb();
   const account = fromDoc(await db.users.findOne({ _id: uid }));
   if (!account) return null;
 
-  const rows = await loadMemberships(uid);
+  let rows = await loadMemberships(uid);
+  if (!rows.length) {
+    const created = await ensureDefaultMembership(db, uid, "member");
+    if (created) rows = await loadMemberships(uid);
+  }
   if (!rows.length) return null;
   const wanted = (await cookies()).get(LIBRARY_COOKIE)?.value;
   const current = rows.find((r) => r.library.id === wanted) ?? rows[0];
@@ -56,14 +63,19 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     name: account.name ?? account.email ?? "Reader",
     email: account.email,
     image: account.image ?? null,
+    totpEnabled: Boolean(account.totpEnabled),
     role: current.role,
     library: current.library,
     libraries: rows.map((r) => ({ id: r.library.id, name: r.library.name, tagline: r.library.tagline, role: r.role })),
   };
 });
 
-/** For pages: redirect to the login page when signed out. */
+/** For pages: redirect to /login/verify when 2FA is pending, or /login when signed out. */
 export async function requireUser(): Promise<CurrentUser> {
+  const session = await auth();
+  if (session?.user?.id && session.user.twoFactorVerified === false) {
+    redirect("/login/verify");
+  }
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   return user;

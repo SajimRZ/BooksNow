@@ -57,11 +57,17 @@ function generateSaltHex(byteLength = SALT_BYTES): string {
   return bytesToHex(bytes);
 }
 
+function writeUint32BE(target: Uint8Array, offset: number, value: number): void {
+  target[offset] = (value >>> 24) & 0xff;
+  target[offset + 1] = (value >>> 16) & 0xff;
+  target[offset + 2] = (value >>> 8) & 0xff;
+  target[offset + 3] = value & 0xff;
+}
+
 /**
- * Pure from-scratch SHA-256 digest returning a 64-character lowercase hex string.
+ * Pure from-scratch SHA-256 (FIPS 180-4) operating on raw bytes.
  */
-export function sha256Hex(input: string): string {
-  const data = textEncoder.encode(input);
+export function sha256Bytes(data: Uint8Array): Uint8Array {
   const bitLength = BigInt(data.length) * 8n;
 
   // Pad with a single 0x80 byte, zeros until length ≡ 56 (mod 64), and 64-bit big-endian bit length.
@@ -132,16 +138,23 @@ export function sha256Hex(input: string): string {
     h7 = (h7 + h) >>> 0;
   }
 
-  return (
-    uint32ToHex(h0) +
-    uint32ToHex(h1) +
-    uint32ToHex(h2) +
-    uint32ToHex(h3) +
-    uint32ToHex(h4) +
-    uint32ToHex(h5) +
-    uint32ToHex(h6) +
-    uint32ToHex(h7)
-  );
+  const digest = new Uint8Array(32);
+  writeUint32BE(digest, 0, h0);
+  writeUint32BE(digest, 4, h1);
+  writeUint32BE(digest, 8, h2);
+  writeUint32BE(digest, 12, h3);
+  writeUint32BE(digest, 16, h4);
+  writeUint32BE(digest, 20, h5);
+  writeUint32BE(digest, 24, h6);
+  writeUint32BE(digest, 28, h7);
+  return digest;
+}
+
+/**
+ * Pure from-scratch SHA-256 digest returning a 64-character lowercase hex string.
+ */
+export function sha256Hex(input: string): string {
+  return bytesToHex(sha256Bytes(textEncoder.encode(input)));
 }
 
 function deriveDigest(password: string, saltHex: string, iterations: number): string {

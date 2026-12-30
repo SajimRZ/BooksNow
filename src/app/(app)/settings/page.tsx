@@ -4,9 +4,11 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/books/bits";
 import { emailConfigured } from "@/lib/email";
+import { can } from "@/lib/permissions";
 import { getI18n } from "@/i18n/server";
-import { requirePermissionPage } from "@/lib/session";
+import { requireUser } from "@/lib/session";
 import { NewLibraryForm, ResetDemoButton, SettingsForm } from "./settings-forms";
+import { TwoFactorCard } from "./two-factor-card";
 
 export async function generateMetadata() {
   const { t } = await getI18n();
@@ -16,7 +18,8 @@ export async function generateMetadata() {
 const money = (cents: number) => (cents / 100).toFixed(2);
 
 export default async function SettingsPage() {
-  const user = await requirePermissionPage("settings:manage");
+  const user = await requireUser();
+  const isAdmin = can(user.role, "settings:manage");
   const l = user.library;
   const { t, rich } = await getI18n();
 
@@ -24,25 +27,29 @@ export default async function SettingsPage() {
     <div className="space-y-10">
       <PageHeader title={t("nav.settings")} description={t("settings.description", { library: l.name })} />
 
-      <SettingsForm
-        key={l.id}
-        initial={{
-          name: l.name,
-          tagline: l.tagline ?? "",
-          loanDays: String(l.loanDays),
-          maxLoans: String(l.maxLoans),
-          maxRenewals: String(l.maxRenewals),
-          holdPickupDays: String(l.holdPickupDays),
-          finePerDay: money(l.finePerDayCents),
-          fineGraceDays: String(l.fineGraceDays),
-          maxFine: money(l.maxFineCents),
-          lostItemFee: money(l.lostItemFeeCents),
-          blockAt: money(l.blockAtCents),
-          currency: l.currency,
-        }}
-      />
+      <TwoFactorCard enabled={user.totpEnabled} />
 
-      <Card id="new-library" className="scroll-mt-20">
+      {isAdmin && (
+        <>
+          <SettingsForm
+            key={l.id}
+            initial={{
+              name: l.name,
+              tagline: l.tagline ?? "",
+              loanDays: String(l.loanDays),
+              maxLoans: String(l.maxLoans),
+              maxRenewals: String(l.maxRenewals),
+              holdPickupDays: String(l.holdPickupDays),
+              finePerDay: money(l.finePerDayCents),
+              fineGraceDays: String(l.fineGraceDays),
+              maxFine: money(l.maxFineCents),
+              lostItemFee: money(l.lostItemFeeCents),
+              blockAt: money(l.blockAtCents),
+              currency: l.currency,
+            }}
+          />
+
+          <Card id="new-library" className="scroll-mt-20">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Building2 className="size-5 text-primary" /> {t("settings.libraries")}
@@ -108,6 +115,8 @@ export default async function SettingsPage() {
           </Card>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

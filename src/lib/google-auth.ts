@@ -2,12 +2,15 @@ import "server-only";
 import { OAuth2Client } from "google-auth-library";
 import { getDb, newId } from "@/lib/db/client";
 import { fromDoc } from "@/lib/db/schema";
+import { ensureDefaultMembership } from "@/lib/tenancy";
+import { generateTotpSecret } from "@/lib/totp";
 
 export type GoogleVerifiedUser = {
   id: string;
   email: string;
   name: string | null;
   image: string | null;
+  totpEnabled: boolean;
 };
 
 export function getGoogleClientId(): string | undefined {
@@ -52,6 +55,7 @@ export async function verifyAndUpsertGoogleUser(idToken: string): Promise<Google
       email: existing.email,
       name: existing.name ?? payload.name ?? null,
       image: existing.image ?? payload.picture ?? null,
+      totpEnabled: Boolean(existing.totpEnabled),
     };
   }
 
@@ -64,10 +68,13 @@ export async function verifyAndUpsertGoogleUser(idToken: string): Promise<Google
     name,
     image,
     passwordHash: null,
+    totpSecret: generateTotpSecret(),
+    totpEnabled: false,
     isDemo: false,
     lastSeenAt: now,
     createdAt: now,
   });
+  await ensureDefaultMembership(db, userId, "member");
 
-  return { id: userId, email, name, image };
+  return { id: userId, email, name, image, totpEnabled: false };
 }

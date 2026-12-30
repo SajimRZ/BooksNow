@@ -1,22 +1,35 @@
 "use server";
 
+import { AuthError } from "next-auth";
 import { signIn, signOut } from "@/auth";
 import { getDb, newId } from "@/lib/db/client";
 import { hashPassword } from "@/lib/password-hash";
+import { ensureDefaultMembership } from "@/lib/tenancy";
+import { generateTotpSecret } from "@/lib/totp";
 
-type ActionState = { error?: string };
+type ActionState = { error?: string } | null;
+
+const INVALID_CREDENTIALS_MESSAGE = "email or password incorrect. try again";
 
 export async function signInWithEmail(_prevState: ActionState, formData: FormData): Promise<ActionState> {
   const email = String(formData.get("email") ?? "").toLowerCase().trim();
   const password = String(formData.get("password") ?? "");
 
   if (!email || !password) {
-    return { error: "Please enter your email and password." };
+    return { error: INVALID_CREDENTIALS_MESSAGE };
   }
 
-  // `redirectTo` triggers a redirect on success (throws), so code below only runs on failure.
-  await signIn("credentials", { email, password, redirectTo: "/dashboard" });
-  return { error: "Invalid email or password." };
+  try {
+    // Only redirects to /login/verify when email + password match the database.
+    // On success NextAuth throws NEXT_REDIRECT (re-thrown below).
+    await signIn("credentials", { email, password, redirectTo: "/login/verify" });
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return { error: INVALID_CREDENTIALS_MESSAGE };
+    }
+    throw error;
+  }
+  return { error: INVALID_CREDENTIALS_MESSAGE };
 }
 
 export async function signUp(_prevState: ActionState, formData: FormData): Promise<ActionState> {
@@ -34,19 +47,23 @@ export async function signUp(_prevState: ActionState, formData: FormData): Promi
     return { error: "An account with that email already exists." };
   }
 
+  const userId = newId();
   await db.users.insertOne({
-    _id: newId(),
+    _id: userId,
     name,
     email,
     image: null,
     passwordHash: hashPassword(password),
+    totpSecret: generateTotpSecret(),
+    totpEnabled: false,
     isDemo: false,
     lastSeenAt: null,
     createdAt: new Date(),
   });
+  await ensureDefaultMembership(db, userId, "member");
 
-  await signIn("credentials", { email, password, redirectTo: "/dashboard" });
-  return { error: "Invalid email or password." };
+  await signIn("credentials", { email, password, redirectTo: "/login/verify" });
+  return { error: INVALID_CREDENTIALS_MESSAGE };
 }
 
 export async function signOutAction() {

@@ -17,11 +17,11 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | 1. Login and registration | Implemented | Email/password registration and login, Google Sign-In (ID token verification via `google-auth-library`), and JWT session handling |
 | 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
 | 3. Password hashing and salting | Implemented | From-scratch SHA-256 (FIPS 180-4) with per-user CSPRNG salt, key stretching (10,000 rounds), and constant-time verification |
-| 5. Two-step authentication | Missing | No OTP or second verification factor |
+| 5. Two-step authentication | Implemented | Mandatory sign-up QR code setup (local `qrcode`) + from-scratch RFC 6238 TOTP (HMAC-SHA1, universal app compatibility) enforced on every login |
 | 6. Key management | Partial | Local key generation and environment-based storage exist; distribution and rotation do not |
 | 7. User and post/profile operations | Partial | Reviews support create/view/update; profile editing is absent |
 | 8. Encrypted critical data storage | Partial | Selected user fields are encrypted; passwords and other application records are not |
-| 9. Message authentication codes | Missing | No HMAC or CBC-MAC integrity verification |
+| 9. Message authentication codes | Partial | From-scratch RFC 2104 HMAC-SHA256 implemented (`src/lib/mac.ts`) and used by TOTP; persisted record integrity tags not yet wired |
 | 10. Exclusive asymmetric encryption | Partial (academic) | Custom textbook RSA exists for selected user fields; no ECC or secure RSA padding |
 | 11. Role-based access control | Implemented | Separate admin, librarian, and member permissions |
 | 12. Secure session management | Partial | JWT sessions and protected cookies exist; custom hijacking controls remain absent |
@@ -115,9 +115,48 @@ Changed files:
 
 ### 5. Two-step authentication
 
-Status: Missing
+Status: Implemented (mandatory for all accounts)
 
-Authentication accepts only email and password. No TOTP, email, SMS, backup code, or other second factor is implemented.
+- Pure from-scratch **HMAC-SHA1** (RFC 3174 + RFC 2104) and **HMAC-SHA256** in `src/lib/mac.ts` (no external hashing/OTP libraries).
+- Pure from-scratch **TOTP** (RFC 6238, `SHA1`, 6 digits, 30-second period, ±1 window clock-skew tolerance, Base32 encoding/decoding, constant-time comparison) in `src/lib/totp.ts` for universal compatibility with **Google Authenticator**, **Microsoft Authenticator**, **Authy**, **Apple Passwords**, **Bitwarden**, **1Password**, **Aegis**, and **2FAS**.
+- Local server-side QR code generation (`qrcode` package → `data:image/png;base64,...`) — the secret key is never sent to any external QR API.
+- Central verification function `verifySecondFactor(userId, code)` and `ensureTotpSecret(userId)` in `src/lib/two-factor.ts`.
+- `totpSecret` is stored encrypted at rest via the existing RSA adapter (`src/lib/user-encryption.ts`).
+- Optional dev-only bypass `DEBUG_BYPASS_OTP` is strictly disabled when `NODE_ENV === "production"`.
+
+#### How 2FA works internally
+
+1. **Mandatory setup on sign-up / first sign-in:** New accounts created via email sign-up (`src/lib/actions/auth.ts`) or Google Sign-In (`src/lib/google-auth.ts`) automatically receive a Base32 `totpSecret` (`totpEnabled: false`). Both sign-up and sign-in redirect to `/login/verify`.
+2. **Server-side QR rendering:** While `totpEnabled` is `false`, `/login/verify` renders a scannable QR code (plus the copyable Base32 secret fallback) built from `otpauth://totp/BooksNow:<email>?secret=...&issuer=BooksNow&algorithm=SHA1&digits=6&period=30`.
+3. **Code generation & verification:** Both server and app compute `counter = floor(unixSeconds / 30)`, calculate `HMAC-SHA1(secretBytes, counterBytes)` using our from-scratch `src/lib/mac.ts`, apply RFC 4226 dynamic truncation, and compare modulo `1,000,000` across ±1 time window (`-30s`, `0s`, `+30s`) with constant-time comparison.
+4. **Enforced on every sign-in:** `src/auth.ts` always sets `token.twoFactorVerified = false` on every sign-in. `getCurrentUser()` returns `null` and `requireUser()` redirects protected routes (like `/dashboard`) to `/login/verify`. Submitting the 6-digit code runs `verifySecondFactor(token.uid, totpCode)` on the server inside the `jwt` callback, activates `totpEnabled = true` on first setup, and flips `token.twoFactorVerified = true`.
+5. **Settings page:** Shows a read-only **Required & Enabled** status card (2FA cannot be turned off by users).
+
+#### How to use 2FA
+
+1. Create a new account on `/signup` (or sign in with an existing account that hasn't completed 2FA setup yet).
+2. You are taken straight to **Set up 2FA** (`/login/verify`) showing a QR code.
+3. Open your authenticator app (**Google Authenticator**, **Microsoft Authenticator**, **Authy**, **Bitwarden**, etc.) and **scan the QR code**.
+4. Enter the 6-digit code shown in your app and click **Verify & enable 2FA**.
+5. On every future login, you'll be asked for the current 6-digit code (or `DEBUG_BYPASS_OTP` in local dev) before reaching `/dashboard`.
+
+#### Sign-in redirect fix (missing default membership)
+
+- Previously, new users created via email sign-up or Google Sign-In had no row in `memberships`, so `getCurrentUser()` returned `null` and redirected `/dashboard` back to `/login`.
+- Added `ensureDefaultMembership()` in `src/lib/tenancy.ts` and wired it into `signUp`, `verifyAndUpsertGoogleUser`, and `getCurrentUser` so every user always belongs to the default library as a `member`.
+
+Changed files:
+
+- `src/lib/password-hash.ts` - exported `sha256Bytes`
+- `src/lib/mac.ts` - added from-scratch SHA-1, HMAC-SHA1, and HMAC-SHA256
+- `src/lib/totp.ts` - added from-scratch Base32 + TOTP (`SHA1`)
+- `src/lib/two-factor.ts` - added `ensureTotpSecret` & central `verifySecondFactor`
+- `src/app/login/verify/page.tsx` & `verify-card.tsx` - mandatory local QR setup & verify screen
+- `src/app/(app)/settings/two-factor-card.tsx` & `page.tsx` - read-only mandatory status card
+- `src/auth.ts`, `src/lib/actions/auth.ts`, `src/lib/session.ts`, `src/types/next-auth.d.ts`, `src/lib/google-auth.ts`, `src/app/api/auth/google/route.ts`
+- `src/lib/db/schema.ts`, `src/lib/user-encryption.ts`
+- `supabase/migrations/20261231030000_user_totp_columns.sql` - added & applied
+- `tests/totp-mac.test.ts` - added
 
 ### 6. Key management
 
@@ -153,9 +192,14 @@ Relevant files:
 
 ### 9. Message authentication codes
 
-Status: Missing
+Status: Partial
 
-No HMAC, CBC-MAC, digital signature, or persisted integrity tag implementation exists.
+Pure from-scratch RFC 2104 **HMAC-SHA256** (`hmacSha256Bytes`, `hmacSha256Hex`, `verifyHmacSha256Hex`) is implemented in `src/lib/mac.ts` and tested against Node's `createHmac`. It is currently used for TOTP two-factor authentication; persisted integrity tags for database records are not yet wired.
+
+Relevant files:
+
+- `src/lib/mac.ts`
+- `tests/totp-mac.test.ts`
 
 ### 10. Exclusive asymmetric encryption
 

@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     if (result && typeof result === "object" && "error" in result && result.error) {
       return NextResponse.json({ error: "Google sign-in failed." }, { status: 401 });
     }
-    return NextResponse.json({ ok: true, redirectTo: "/dashboard" });
+    return NextResponse.json({ ok: true, redirectTo: "/login/verify" });
   } catch {
     return NextResponse.json({ error: "Invalid or expired Google token." }, { status: 401 });
   }

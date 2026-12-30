@@ -1,4 +1,4 @@
-const USER_FIELDS = ["email", "name", "image"] as const;
+const USER_FIELDS = ["email", "name", "image", "totpSecret"] as const;
 const RSA_PUBLIC_MODULUS = "RSA_PUBLIC_MODULUS";
 const RSA_PUBLIC_EXPONENT = "RSA_PUBLIC_EXPONENT";
 const RSA_PRIVATE_EXPONENT = "RSA_PRIVATE_EXPONENT";
