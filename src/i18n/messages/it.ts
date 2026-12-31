@@ -369,6 +369,10 @@ export const it: Messages = {
   },
   settings: {
     description: "Regole di {library}. Ogni biblioteca stabilisce le proprie.",
+    profile: "Il tuo profilo",
+    profileBody: "Aggiorna il nome, l'indirizzo email e l'immagine del profilo associati al tuo account.",
+    profileImage: "URL dell'immagine del profilo",
+    profileImageHint: "Usa un URL immagine http(s) oppure lascia vuoto per mostrare le tue iniziali.",
     libraries: "Biblioteche",
     librariesBody:
       "Ogni biblioteca ha il proprio catalogo, copie, iscritti, ruoli, regole e rapporti. Una persona può appartenere a più biblioteche, con un ruolo diverso in ciascuna.",
@@ -688,6 +692,7 @@ export const it: Messages = {
     reviewNotFound: "Recensione non trovata.",
     reviewOwn: "Puoi eliminare solo la tua recensione.",
     ownRole: "Non puoi cambiare il tuo ruolo.",
+    emailInUse: "Questo indirizzo email è già associato a un altro account.",
     alreadyRole: {
       admin: "{person} è già amministratore qui.",
       librarian: "{person} è già bibliotecario qui.",

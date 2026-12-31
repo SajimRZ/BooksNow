@@ -369,6 +369,10 @@ export const es: Messages = {
   },
   settings: {
     description: "Normas de {library}. Cada biblioteca define las suyas.",
+    profile: "Tu perfil",
+    profileBody: "Actualiza el nombre, el correo electrónico y la imagen de perfil asociados a tu cuenta.",
+    profileImage: "URL de la imagen de perfil",
+    profileImageHint: "Usa una URL de imagen http(s) o déjalo en blanco para mostrar tus iniciales.",
     libraries: "Bibliotecas",
     librariesBody:
       "Cada biblioteca tiene su propio catálogo, ejemplares, socios, roles, normas e informes. Una persona puede pertenecer a varias, con un rol distinto en cada una.",
@@ -688,6 +692,7 @@ export const es: Messages = {
     reviewNotFound: "No se encontró la reseña.",
     reviewOwn: "Solo puedes eliminar tu propia reseña.",
     ownRole: "No puedes cambiar tu propio rol.",
+    emailInUse: "Ese correo electrónico ya está asociado a otra cuenta.",
     alreadyRole: {
       admin: "{person} ya es administrador aquí.",
       librarian: "{person} ya es bibliotecario aquí.",

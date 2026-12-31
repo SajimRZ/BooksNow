@@ -19,7 +19,7 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | 3. Password hashing and salting | Implemented | From-scratch SHA-256 (FIPS 180-4) with per-user CSPRNG salt, key stretching (10,000 rounds), and constant-time verification |
 | 5. Two-step authentication | Implemented | Mandatory sign-up QR code setup (local `qrcode`) + from-scratch RFC 6238 TOTP (HMAC-SHA1, universal app compatibility) enforced on every login |
 | 6. Key management | Partial | Local key generation and environment-based storage exist; distribution and rotation do not |
-| 7. User and post/profile operations | Partial | Reviews support create/view/update; profile editing is absent |
+| 7. User and post/profile operations | Partial | Reviews support create/view/update; users can edit their name, email, and profile image |
 | 8. Encrypted critical data storage | Partial | Selected user fields are encrypted; passwords and other application records are not |
 | 9. Message authentication codes | Partial | From-scratch RFC 2104 HMAC-SHA256 implemented (`src/lib/mac.ts`) and used by TOTP; persisted record integrity tags not yet wired |
 | 10. Exclusive asymmetric encryption | Partial (academic) | Custom textbook RSA exists for selected user fields; no ECC or secure RSA padding |
@@ -176,7 +176,8 @@ Status: Partial
 
 - Book reviews support create, view, edit, and delete operations.
 - The review implementation is in `src/app/(app)/books/[id]/review-form.tsx` and `src/lib/actions/misc.ts`.
-- A dedicated account/profile editing module is missing.
+- The profile form is in `src/app/(app)/settings/profile-form.tsx`; `src/lib/actions/profile.ts` validates updates, enforces account ownership, and prevents duplicate email addresses.
+- Profile reads use the decrypted user returned by the database adapter; profile updates pass through that adapter, which encrypts email, name, and image before storing them.
 - There is no general text-post model.
 
 ### 8. Encrypted critical data storage

@@ -6,9 +6,11 @@ import { PageHeader } from "@/components/books/bits";
 import { emailConfigured } from "@/lib/email";
 import { can } from "@/lib/permissions";
 import { getI18n } from "@/i18n/server";
+import { getDb } from "@/lib/db/client";
 import { requireUser } from "@/lib/session";
 import { NewLibraryForm, ResetDemoButton, SettingsForm } from "./settings-forms";
 import { TwoFactorCard } from "./two-factor-card";
+import { ProfileForm } from "./profile-form";
 
 export async function generateMetadata() {
   const { t } = await getI18n();
@@ -19,6 +21,8 @@ const money = (cents: number) => (cents / 100).toFixed(2);
 
 export default async function SettingsPage() {
   const user = await requireUser();
+  const db = await getDb();
+  const profile = await db.users.findOne({ _id: user.id });
   const isAdmin = can(user.role, "settings:manage");
   const l = user.library;
   const { t, rich } = await getI18n();
@@ -28,6 +32,7 @@ export default async function SettingsPage() {
       <PageHeader title={t("nav.settings")} description={t("settings.description", { library: l.name })} />
 
       <TwoFactorCard enabled={user.totpEnabled} />
+      <ProfileForm initial={{ name: profile?.name ?? "", email: profile?.email ?? user.email, image: profile?.image ?? "" }} />
 
       {isAdmin && (
         <>

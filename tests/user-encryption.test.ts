@@ -79,6 +79,20 @@ describe("custom RSA user-field encryption", () => {
     await expect(users.find({ email: { $in: ["reader@example.com"] } }).sort({ name: 1 }).toArray()).resolves.toEqual([
       { ...user, email: "reader@example.com" },
     ]);
+
+    await users.updateOne(
+      { _id: user._id },
+      { $set: { name: "Updated Reader", email: "updated@example.com", image: "https://example.com/avatar.png" } },
+    );
+    expect(stored[0].name).not.toBe("Updated Reader");
+    expect(stored[0].email).not.toBe("updated@example.com");
+    expect(stored[0].image).not.toBe("https://example.com/avatar.png");
+    await expect(users.findOne({ _id: user._id })).resolves.toEqual({
+      ...user,
+      name: "Updated Reader",
+      email: "updated@example.com",
+      image: "https://example.com/avatar.png",
+    });
   });
 
   it("encrypts legacy plaintext user fields during migration", async () => {
