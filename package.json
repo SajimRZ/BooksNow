@@ -13,7 +13,8 @@
     "test:watch": "vitest",
     "db:setup": "node --conditions=react-server --import tsx scripts/db-setup.ts",
     "db:reset": "node --conditions=react-server --import tsx scripts/db-setup.ts --reset",
-    "db:generate-rsa-keys": "tsx scripts/generate-rsa-keys.ts"
+    "db:generate-rsa-keys": "tsx scripts/generate-rsa-keys.ts",
+    "db:generate-support-key": "tsx scripts/generate-support-key.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

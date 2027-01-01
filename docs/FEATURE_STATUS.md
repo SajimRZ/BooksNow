@@ -20,11 +20,12 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | 5. Two-step authentication | Implemented | Mandatory sign-up QR code setup (local `qrcode`) + from-scratch RFC 6238 TOTP (HMAC-SHA1, universal app compatibility) enforced on every login |
 | 6. Key management | Partial | Local key generation and environment-based storage exist; distribution and rotation do not |
 | 7. User and post/profile operations | Partial | Reviews support create/view/update; profile editing is absent |
-| 8. Encrypted critical data storage | Partial | Selected user fields are encrypted; passwords and other application records are not |
-| 9. Message authentication codes | Partial | From-scratch RFC 2104 HMAC-SHA256 implemented (`src/lib/mac.ts`) and used by TOTP; persisted record integrity tags not yet wired |
-| 10. Exclusive asymmetric encryption | Partial (academic) | Custom textbook RSA exists for selected user fields; no ECC or secure RSA padding |
-| 11. Role-based access control | Implemented | Separate admin, librarian, and member permissions |
+| 8. Encrypted critical data storage | Partial | Selected user fields and support message bodies are encrypted; other application records are not |
+| 9. Message authentication codes | Partial | HMAC-SHA256 protects support message envelopes and is also used by TOTP; other persisted records are not tagged |
+| 10. Exclusive asymmetric encryption | Partial (academic) | Support chat uses P-256 ECDH with AES-GCM; selected user fields still use textbook RSA |
+| 11. Role-based access control | Implemented | Separate admin, librarian, and member permissions, including the shared support queue |
 | 12. Secure session management | Partial | JWT sessions and protected cookies exist; custom hijacking controls remain absent |
+| 13. Human librarian support chat | Implemented | Per-library issues, private member inboxes, shared staff queue, persistent history, replies, and issue resolution |
 
 ## Feature details
 
@@ -183,7 +184,7 @@ Status: Partial
 
 Status: Partial
 
-User information and application records are stored in Supabase Postgres in application fields. User email, name, and image are encrypted at rest, but passwords and other application records are not application-level encrypted. This does not satisfy the requirement to protect all critical data.
+User information and application records are stored in Supabase Postgres in application fields. User email, name, and image plus support message bodies are encrypted at rest, but passwords and other application records are not application-level encrypted. This does not satisfy the requirement to protect all critical data.
 
 Relevant files:
 
@@ -194,7 +195,7 @@ Relevant files:
 
 Status: Partial
 
-Pure from-scratch RFC 2104 **HMAC-SHA256** (`hmacSha256Bytes`, `hmacSha256Hex`, `verifyHmacSha256Hex`) is implemented in `src/lib/mac.ts` and tested against Node's `createHmac`. It is currently used for TOTP two-factor authentication; persisted integrity tags for database records are not yet wired.
+Pure from-scratch RFC 2104 **HMAC-SHA256** (`hmacSha256Bytes`, `hmacSha256Hex`, `verifyHmacSha256Hex`) is implemented in `src/lib/mac.ts` and tested against Node's `createHmac`. TOTP uses it, and support messages carry a context-bound HMAC-SHA256 integrity tag. Other persisted records are not tagged.
 
 Relevant files:
 
@@ -205,13 +206,16 @@ Relevant files:
 
 Status: Partial (academic)
 
-Custom textbook RSA arithmetic is implemented without an imported encryption library and protects selected user fields. It has no secure padding, and ECC is not implemented. The deterministic, malleable ciphertext is not production-secure.
+Custom textbook RSA arithmetic still protects selected user fields and has no secure padding; it is not production-secure. Support chat separately uses P-256 ECDH, HKDF-SHA-256, and AES-256-GCM through Node's cryptographic library. The ECC private key stays server-side, so this is encryption at rest rather than end-to-end encryption.
 
 Relevant files:
 
 - `src/lib/user-encryption.ts`
 - `scripts/generate-rsa-keys.ts`
 - `tests/user-encryption.test.ts`
+- `src/lib/support-crypto.ts`
+- `scripts/generate-support-key.ts`
+- `tests/support-crypto.test.ts`
 
 ### 11. Role-based access control
 
@@ -221,6 +225,7 @@ Status: Implemented
 - Permission definitions: `src/lib/permissions.ts`
 - Server authorization: `src/lib/session.ts`
 - Role-sensitive actions: `src/lib/actions/misc.ts`, `src/lib/actions/library.ts`, `src/lib/actions/books.ts`, `src/lib/actions/loans.ts`
+- Support queue access: `src/lib/actions/support.ts` and the `support:manage` permission.
 
 ### 12. Secure session management
 
@@ -247,6 +252,32 @@ Relevant files:
 - `src/lib/session.ts`
 - `src/lib/actions/library.ts`
 - `src/types/next-auth.d.ts`
+
+### 13. Human librarian support chat
+
+Status: Implemented
+
+- Members create one issue per new question and can read/reply only to their own issues in the current library.
+- Librarians and admins share a library-scoped queue, can inspect complete message history, reply, and resolve any issue.
+- Message bodies are stored as P-256 ECDH/HKDF-derived AES-256-GCM ciphertext with a context-bound HMAC-SHA-256. Issue status, sender IDs/roles, timestamps, and library IDs remain queryable metadata.
+- This is not end-to-end encryption: the server holds the private key and decrypts only after application authentication and authorization.
+- Generate a stable key with `npm run db:generate-support-key`, set the resulting `SUPPORT_ECC_PRIVATE_KEY_B64` on the server, and back it up. Losing or replacing the key prevents decryption of existing support messages.
+- If the key is missing, sending a message returns a localized configuration error instead of a generic failure.
+- The reference CMAC/TripleDES and small-curve ECC examples are educational; production code uses HMAC-SHA-256 and the standard P-256 curve instead.
+- Reference materials: `reference/23341006_muhtasimfaiyazkhan_l4.py` and `reference/23301589_ahmedreazashrafi_lab8.py`.
+- The DB client cache version is updated when the collection shape changes, so Next.js development hot reload does not keep a stale DB object without the support collections.
+
+Changed files:
+
+- `.env.example`, `package.json`, `README.md`
+- `scripts/generate-support-key.ts`
+- `src/lib/support-crypto.ts`, `src/lib/actions/support.ts`, `src/lib/support-access.ts`
+- `src/lib/db/schema.ts`, `src/lib/db/client.ts`
+- `src/lib/permissions.ts`
+- `src/app/(app)/assistant/page.tsx`, `src/app/(app)/assistant/support-inbox.tsx`; removed the unused AI chat component
+- `src/components/shell/nav.ts`, `src/components/shell/app-shell.tsx`, `src/components/shell/command-menu.tsx`
+- `src/i18n/messages/en.ts`, `src/i18n/messages/es.ts`, `src/i18n/messages/fr.ts`, `src/i18n/messages/it.ts`
+- `tests/support-crypto.test.ts`, `tests/support-access.test.ts`, `tests/db-client.test.ts`, `tests/permissions-csv.test.ts`
 
 ## Configuration
 

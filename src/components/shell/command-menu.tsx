@@ -97,9 +97,11 @@ export function CommandMenu({ open, setOpen, user }: { open: boolean; setOpen: (
             <CommandItem value={`ai-search-${query}`} onSelect={() => go(`/books?ai=1&q=${encodeURIComponent(query)}`)}>
               <Sparkles /> {t("command.smartSearch", { query })}
             </CommandItem>
-            <CommandItem value={`ask-${query}`} onSelect={() => go(`/assistant?q=${encodeURIComponent(query)}`)}>
-              <Sparkles /> {t("command.askLibrarian", { query })}
-            </CommandItem>
+            {!can(user.role, "support:manage") && (
+              <CommandItem value={`ask-${query}`} onSelect={() => go(`/assistant?q=${encodeURIComponent(query)}`)}>
+                <Sparkles /> {t("command.askLibrarian", { query })}
+              </CommandItem>
+            )}
           </CommandGroup>
         )}
         <CommandSeparator />

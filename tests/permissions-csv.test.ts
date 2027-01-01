@@ -15,12 +15,14 @@ describe("role permissions", () => {
     expect(can("librarian", "fines:manage")).toBe(true);
     expect(can("librarian", "reports:view")).toBe(true);
     expect(can("librarian", "activity:view")).toBe(true);
+    expect(can("librarian", "support:manage")).toBe(true);
     expect(can("librarian", "users:manage")).toBe(false);
     expect(can("librarian", "settings:manage")).toBe(false);
   });
 
   it("gives members no staff permissions", () => {
     for (const p of all) expect(can("member", p)).toBe(false);
+    expect(can("member", "support:manage")).toBe(false);
   });
 
   it("denies everything when signed out", () => {
