@@ -11,6 +11,7 @@ export const PERMISSIONS = {
   "fines:manage": ["admin", "librarian"], // record payments, waive or add fines
   "activity:view": ["admin", "librarian"],
   "reports:view": ["admin", "librarian"],
+  "support:manage": ["admin", "librarian"],
   "users:manage": ["admin"], // add people, change roles
   "settings:manage": ["admin"], // library rules, new libraries, demo reset
 } as const satisfies Record<string, readonly Role[]>;

@@ -1,59 +1,87 @@
-import { aiEnabled, librarianSystemPrompt } from "@/lib/ai";
 import { getDb } from "@/lib/db/client";
-import { searchBooks } from "@/lib/library";
+import { decryptSupportMessage } from "@/lib/support-crypto";
 import { requireUser } from "@/lib/session";
-import { Chat } from "./chat";
+import { can } from "@/lib/permissions";
+import { supportIssueQuery } from "@/lib/support-access";
+import { SupportInbox } from "./support-inbox";
 import { getI18n } from "@/i18n/server";
-import { LANGUAGE_NAMES } from "@/lib/ai-client";
 
 export async function generateMetadata() {
   const { t } = await getI18n();
-  return { title: t("nav.assistant") };
+  return { title: t("support.title") };
 }
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
   const user = await requireUser();
-  const q = (await searchParams).q;
+  const { issue: requestedIssueId, new: newQuery, q } = await searchParams;
+  const staff = can(user.role, "support:manage");
   const db = await getDb();
   const i18n = await getI18n();
-  const [catalogue, historyDocs] = await Promise.all([
-    searchBooks({ libraryId: user.library.id, sort: "title", limit: 400 }),
-    db.loans
-      .find({ libraryId: user.library.id, userId: user.id })
-      .sort({ borrowedAt: -1 })
-      .limit(25)
-      .toArray(),
-  ]);
-  const bookMap = new Map(catalogue.map((b) => [b.id, b]));
-  const history = historyDocs
-    .map((l) => ({ ...l, book: bookMap.get(l.bookId) }))
-    .filter((l): l is typeof l & { book: NonNullable<typeof l.book> } => Boolean(l.book));
-
-  // Only catalogue data and book titles go to the AI: no names or emails.
-  const system = librarianSystemPrompt({
-    library: user.library,
-    today: new Date().toDateString(),
-    language: LANGUAGE_NAMES[i18n.locale],
-    catalogue: catalogue
-      .map(
-        (b) =>
-          `${b.id} | ${b.title} | ${b.author} | ${b.genre ?? ""} | ${b.publishedYear ?? ""} | ${b.tags.join(", ")} | ${
-            b.available > 0 ? `available (${b.available} of ${b.totalCopies})` : b.waitingHolds ? `on loan, ${b.waitingHolds} waiting` : "on loan"
-          }`,
-      )
-      .join("\n"),
-    history: history.length
-      ? history.map((l) => `- ${l.book.title} by ${l.book.author}${l.returnedAt ? "" : " (currently borrowed)"}`).join("\n")
-      : "- No books borrowed yet.",
-  });
+  const issueDocs = await db.supportIssues
+    .find(supportIssueQuery({ userId: user.id, libraryId: user.library.id, role: user.role }))
+    .sort({ updatedAt: -1 })
+    .toArray();
+  const selectedIssue =
+    requestedIssueId && typeof requestedIssueId === "string"
+      ? issueDocs.find((issue) => issue._id === requestedIssueId)
+      : !staff && newQuery !== "1" && typeof q !== "string"
+        ? issueDocs[0]
+        : undefined;
+  const messageDocs = selectedIssue
+    ? await db.supportMessages
+        .find({ libraryId: user.library.id, issueId: selectedIssue._id })
+        .sort({ createdAt: 1 })
+        .toArray()
+    : [];
+  const userIds = [
+    ...new Set([
+      ...issueDocs.map((issue) => issue.userId),
+      ...messageDocs.map((message) => message.senderId),
+    ]),
+  ];
+  const userDocs = userIds.length
+    ? await db.users.find({ _id: { $in: userIds } }).toArray()
+    : [];
+  const userNames = new Map(userDocs.map((account) => [account._id, account.name ?? "Reader"]));
+  const issues = issueDocs.map((issue) => ({
+    id: issue._id,
+    userName: userNames.get(issue.userId) ?? "Reader",
+    status: issue.status,
+    updatedAt: issue.updatedAt.toISOString(),
+  }));
+  const selected = selectedIssue
+    ? {
+        id: selectedIssue._id,
+        userName: userNames.get(selectedIssue.userId) ?? "Reader",
+        status: selectedIssue.status,
+        messages: messageDocs.map((message) => ({
+          id: message._id,
+          senderId: message.senderId,
+          senderName: userNames.get(message.senderId) ?? "Reader",
+          senderRole: message.senderRole,
+          body: decryptSupportMessage(message.envelope, {
+            libraryId: message.libraryId,
+            issueId: message.issueId,
+            messageId: message._id,
+            senderId: message.senderId,
+            issueOwnerId: selectedIssue.userId,
+            senderRole: message.senderRole,
+            createdAt: message.createdAt,
+          }),
+          createdAt: i18n.date(message.createdAt, "dateTime"),
+        })),
+      }
+    : null;
 
   return (
-    <Chat
-      userName={user.name.split(" ")[0]}
-      enabled={aiEnabled()}
-      system={system}
-      books={catalogue.map((b) => ({ id: b.id, title: b.title }))}
-      initialQuestion={typeof q === "string" ? q : undefined}
+    <SupportInbox
+      key={selected?.id ?? `new:${typeof q === "string" ? q : ""}`}
+      isStaff={staff}
+      currentUserId={user.id}
+      issues={issues}
+      selected={selected}
+      startNew={!staff && (newQuery === "1" || typeof q === "string")}
+      initialBody={!staff && typeof q === "string" ? q.slice(0, 2000) : ""}
     />
   );
 }

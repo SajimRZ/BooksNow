@@ -1,6 +1,6 @@
 # BooksNow · Mini Library Management System
 
-A small but complete library system: manage books and their physical copies, check them in and out, search the catalogue, run waitlists and fines, and get reading help from an AI librarian. It runs several libraries side by side and is available in English, French, Spanish and Italian.
+A small but complete library system: manage books and their physical copies, check them in and out, search the catalogue, run waitlists and fines, and message a human librarian. It runs several libraries side by side and is available in English, French, Spanish and Italian.
 
 - **Design decisions and trade-offs:** [docs/DECISIONS.md](docs/DECISIONS.md)
 
@@ -10,8 +10,8 @@ Pick a demo account on the login page (one click, no password). The data resets 
 
 | Account | Role | Try this |
 | --- | --- | --- |
-| Jordan | Member | Borrow, return and renew books, join a waitlist, check the 🔔 notifications, ask the AI librarian |
-| Sam | Librarian | Check books in at the desk by barcode (e.g. `CEN-00021`), lend a specific copy, record fine payments, view reports |
+| Jordan | Member | Borrow, return and renew books, join a waitlist, check the 🔔 notifications, message a librarian privately |
+| Sam | Librarian | Check books in at the desk by barcode (e.g. `CEN-00021`), lend a specific copy, record fine payments, answer support issues |
 | Alex | Admin | Everything above, plus roles, each library's rules, opening a new library and resetting the demo |
 
 ## How it meets the brief
@@ -27,17 +27,22 @@ The implementation checklist is maintained in [Feature Status](docs/FEATURE_STAT
 **Bonus**
 - **Supabase database** with server-only database access, plus a daily job for reminders and the demo reset.
 - **Authentication with roles:** admin, librarian and member, set per library and checked on the server for every action, not just hidden in the UI.
+- **Librarian support inbox:** members see only their own issues; librarians and admins share a library-scoped queue, can read complete chat histories, and resolve any issue. Message bodies are encrypted at rest and authenticated with P-256 ECDH-derived AES-GCM keys plus HMAC-SHA-256.
 - **AI features** (free, no API key): an "Ask the Librarian" chat that only recommends books the library has, natural-language "smart search", personal picks, and auto-written book descriptions. Each has a non-AI fallback.
 - **Extras:** several libraries with their own rules, fines, notifications, reports with CSV exports, an activity log, a public catalogue, four languages, system-aware dark mode with a persisted preference, and a mobile layout.
 
 ## Run it locally
 
-Requirements: **Node.js 20.9+** and a Supabase project. Copy the Supabase settings from `.env.local` into your local environment, set `SUPABASE_SECRET_KEY` to the project server secret, and generate an RSA key pair:
+Requirements: **Node.js 20.9+** and a Supabase project. Copy the Supabase settings from `.env.local` into your local environment, set `SUPABASE_SECRET_KEY` to the project server secret, and generate the encryption keys:
 
 ```bash
 npm install
 npm run db:generate-rsa-keys
 # Add the generated RSA_* values to your local environment and protect RSA_PRIVATE_EXPONENT.
+npm run db:generate-rsa-keys -- --kek
+# Add the generated RSA_KEK_* values to your local environment and protect RSA_KEK_PRIVATE_EXPONENT.
+npm run db:generate-support-key
+# Add SUPPORT_ECC_PRIVATE_KEY_B64 to the server environment and back it up securely.
 # Apply supabase/migrations/20261231010000_app_documents.sql in the Supabase SQL Editor.
 # Also apply rsa_key_management, rsa_rotation_lifecycle, sensitive_record_encryption,
 # sensitive_record_mirror_encryption, and sensitive_record_field_columns migrations.
@@ -46,6 +51,7 @@ npm run dev
 ```
 
 Open http://localhost:3000 and pick a demo account. This cutover starts with a fresh Supabase database and seeds the sample library data; it does not copy records from the old MongoDB database.
+In PowerShell, use `npm.cmd` instead of `npm` if the execution policy blocks `npm.ps1`.
 
 | Command | What it does |
 | --- | --- |
@@ -55,6 +61,8 @@ Open http://localhost:3000 and pick a demo account. This cutover starts with a f
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
 
 Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, the data-key `RSA_*` variables, and the server-only `RSA_KEK_*` variables from `.env.example`. The publishable key is public; the Supabase secret, all RSA private exponents, and the KEK private exponent must never be exposed in client code. Back up private keys securely: losing a key makes data encrypted with it unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
+
+The support inbox also requires `SUPPORT_ECC_PRIVATE_KEY_B64`. Keep it stable and backed up; losing or replacing it makes existing support messages unreadable. Support chat is encrypted at rest, not end-to-end; the server decrypts messages only after enforcing the current user's role and library scope.
 
 ### RSA key management
 
@@ -86,7 +94,7 @@ The app keeps Auth.js credentials/JWT sessions; it does not use Supabase Auth or
 ## Deploy
 
 1. Import the repo in Vercel and configure the Supabase URL, publishable key, and server-only secret.
-2. Set `AUTH_SECRET`, the data RSA key values, all three `RSA_KEK_*` values, and `CRON_SECRET`.
+2. Set `AUTH_SECRET`, the data RSA key values, all three `RSA_KEK_*` values, `SUPPORT_ECC_PRIVATE_KEY_B64`, and `CRON_SECRET`.
 3. Apply the app-documents, RSA key-management, RSA rotation-lifecycle, sensitive-record-encryption, sensitive-record-mirror-encryption, and sensitive-record-field-columns SQL migrations in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
 
 ## Tech

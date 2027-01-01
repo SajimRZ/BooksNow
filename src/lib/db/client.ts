@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import type { Activity, Book, Copy, Fine, Hold, Library, Loan, Membership, Notification, Review, User } from "./schema";
+import type { Activity, Book, Copy, Fine, Hold, Library, Loan, Membership, Notification, Review, SupportIssue, SupportMessage, User } from "./schema";
 import type { StoredDoc } from "./schema";
 import { encryptExistingUserFields, protectUserCollection } from "@/lib/user-encryption";
 import { encryptExistingReviewBodies, protectReviewCollection } from "@/lib/review-encryption";
@@ -31,6 +31,8 @@ export type DB = {
   fines: DocumentCollection<StoredDoc<Fine>>;
   notifications: DocumentCollection<StoredDoc<Notification>>;
   reviews: DocumentCollection<StoredDoc<Review>>;
+  supportIssues: DocumentCollection<StoredDoc<SupportIssue>>;
+  supportMessages: DocumentCollection<StoredDoc<SupportMessage>>;
   activity: DocumentCollection<StoredDoc<Activity>>;
 };
 
@@ -58,6 +60,8 @@ function wrapStore(
     fines: new DocumentCollection("fines", store),
     notifications: new DocumentCollection("notifications", store),
     reviews: keyring ? protectReviewCollection(reviews, keyring) : reviews,
+    supportIssues: new DocumentCollection("supportIssues", store),
+    supportMessages: new DocumentCollection("supportMessages", store),
     activity: new DocumentCollection("activity", store),
   };
 }
@@ -85,7 +89,17 @@ async function createDb(): Promise<DB> {
   return db;
 }
 
-const globalForDb = globalThis as unknown as { __libraryDb?: Promise<DB> };
+// Bump when the DB shape changes so hot reload cannot reuse an older global instance.
+const DB_CACHE_VERSION = 2;
+const globalForDb = globalThis as unknown as {
+  __libraryDb?: Promise<DB>;
+  __libraryDbCacheVersion?: number;
+};
+
+if (globalForDb.__libraryDbCacheVersion !== DB_CACHE_VERSION) {
+  globalForDb.__libraryDb = undefined;
+  globalForDb.__libraryDbCacheVersion = DB_CACHE_VERSION;
+}
 
 export function getDb(): Promise<DB> {
   if (!globalForDb.__libraryDb) {

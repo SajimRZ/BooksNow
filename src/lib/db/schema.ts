@@ -194,6 +194,36 @@ export type Review = {
   createdAt: Date;
 };
 
+export type SupportIssue = {
+  id: string;
+  libraryId: string;
+  userId: string;
+  status: "open" | "resolved";
+  createdAt: Date;
+  updatedAt: Date;
+  resolvedAt: Date | null;
+};
+
+export type EncryptedSupportMessage = {
+  version: 1;
+  ephemeralPublicKey: string;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  authTag: string;
+  mac: string;
+};
+
+export type SupportMessage = {
+  id: string;
+  libraryId: string;
+  issueId: string;
+  senderId: string;
+  senderRole: Role;
+  envelope: EncryptedSupportMessage;
+  createdAt: Date;
+};
+
 export type Activity = {
   id: string;
   libraryId: string;
