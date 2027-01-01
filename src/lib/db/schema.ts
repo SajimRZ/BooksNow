@@ -221,7 +221,18 @@ export type EncryptedSupportMessageV2 = {
   mac: string;
 };
 
-export type EncryptedSupportMessage = EncryptedSupportMessageV1 | EncryptedSupportMessageV2;
+export type EncryptedSupportMessageV3 = {
+  version: 3;
+  keyVersion: string;
+  plaintextLength: number;
+  ciphertext: string;
+  mac: string;
+};
+
+export type EncryptedSupportMessage =
+  | EncryptedSupportMessageV1
+  | EncryptedSupportMessageV2
+  | EncryptedSupportMessageV3;
 
 export type SupportMessage = {
   id: string;

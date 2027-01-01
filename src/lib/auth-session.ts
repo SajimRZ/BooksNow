@@ -1,4 +1,4 @@
-export const DEFAULT_SESSION_TIMEOUT_SECONDS = 60 * 60 * 24 * 30;
+export const DEFAULT_SESSION_TIMEOUT_SECONDS = 60 * 60 * 24;
 
 export function getSessionTimeoutSeconds(): number {
   const raw = process.env.DEBUG_SESSION_TIMEOUT_SECONDS?.trim();

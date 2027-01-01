@@ -5,6 +5,11 @@ import { z } from "zod";
 import { getDb, newId } from "@/lib/db/client";
 import { AppError } from "@/lib/errors";
 import { encryptSupportMessage } from "@/lib/support-crypto";
+import {
+  getSupportEccKeyring,
+  SupportEccKeyConfigurationError,
+  type SupportEccKeyring,
+} from "@/lib/support-key-management";
 import { can } from "@/lib/permissions";
 import { canReadSupportIssue } from "@/lib/support-access";
 import { authorize } from "@/lib/session";
@@ -19,9 +24,6 @@ export async function sendSupportMessage(input: z.input<typeof messageInput>) {
   return run(async () => {
     const user = await authorize();
     const data = messageInput.parse(input);
-    if (!process.env.SUPPORT_ECC_PRIVATE_KEY_B64) {
-      throw new AppError("errors.supportChatNotConfigured");
-    }
     const db = await getDb();
     const staff = can(user.role, "support:manage");
     const now = new Date();
@@ -58,7 +60,16 @@ export async function sendSupportMessage(input: z.input<typeof messageInput>) {
       senderRole: user.role,
       createdAt: now,
     };
-    const envelope = encryptSupportMessage(data.body, context);
+    let keyring: SupportEccKeyring;
+    try {
+      keyring = await getSupportEccKeyring();
+    } catch (error) {
+      if (error instanceof SupportEccKeyConfigurationError) {
+        throw new AppError("errors.supportChatNotConfigured");
+      }
+      throw error;
+    }
+    const envelope = encryptSupportMessage(data.body, context, keyring);
 
     if (isNewIssue) {
       await db.supportIssues.insertOne({

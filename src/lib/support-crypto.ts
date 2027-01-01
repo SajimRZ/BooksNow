@@ -2,6 +2,8 @@ import "server-only";
 import { z } from "zod";
 import { constantTimeEqualStrings, hmacSha256Hex } from "@/lib/mac";
 import {
+  P256_CURVE,
+  P256_ORDER,
   isOnCurve,
   modPow,
   pointAdd,
@@ -10,7 +12,8 @@ import {
   type EllipticCurve,
   type EllipticPoint,
 } from "@/lib/ecc";
-import type { EncryptedSupportMessageV2, Role } from "@/lib/db/schema";
+import type { EncryptedSupportMessageV2, EncryptedSupportMessageV3, Role } from "@/lib/db/schema";
+import type { SupportEccKeyring } from "@/lib/support-key-management";
 
 export type SupportMessageContext = {
   libraryId: string;
@@ -22,25 +25,24 @@ export type SupportMessageContext = {
   createdAt: Date;
 };
 
-const P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
-const CURVE: EllipticCurve = {
-  p: P,
-  a: P - 3n,
-  b: BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"),
-  generator: {
-    x: BigInt("0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"),
-    y: BigInt("0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"),
-  },
-};
-const ORDER = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+const P = P256_CURVE.p;
+const CURVE: EllipticCurve = P256_CURVE;
+const ORDER = P256_ORDER;
 const POINT_BYTES = 33;
 const CIPHERTEXT_BLOCK_BYTES = POINT_BYTES * 2;
 const PLAINTEXT_BLOCK_BYTES = 24;
 const MAX_PLAINTEXT_BYTES = 8000;
 const textEncoder = new TextEncoder();
 
-const EccElGamalEnvelopeSchema = z.object({
+const EccElGamalV2EnvelopeSchema = z.object({
   version: z.literal(2),
+  plaintextLength: z.number().int().min(1).max(MAX_PLAINTEXT_BYTES),
+  ciphertext: z.string().min(1).max(32_000).regex(/^[A-Za-z0-9_-]+$/),
+  mac: z.string().regex(/^[0-9a-f]{64}$/i),
+}).strict();
+const EccElGamalV3EnvelopeSchema = z.object({
+  version: z.literal(3),
+  keyVersion: z.string().regex(/^support-ecc-v\d+$/),
   plaintextLength: z.number().int().min(1).max(MAX_PLAINTEXT_BYTES),
   ciphertext: z.string().min(1).max(32_000).regex(/^[A-Za-z0-9_-]+$/),
   mac: z.string().regex(/^[0-9a-f]{64}$/i),
@@ -78,70 +80,6 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
     offset += chunk.length;
   }
   return result;
-}
-
-type DerElement = { tag: number; value: Uint8Array; end: number };
-
-function readDerElement(bytes: Uint8Array, offset: number): DerElement {
-  if (offset + 2 > bytes.length) throw new Error("Malformed support ECC key encoding.");
-  const tag = bytes[offset];
-  let length = bytes[offset + 1];
-  let valueStart = offset + 2;
-  if (length & 0x80) {
-    const lengthBytes = length & 0x7f;
-    if (lengthBytes === 0 || lengthBytes > 4 || valueStart + lengthBytes > bytes.length) {
-      throw new Error("Malformed support ECC key length.");
-    }
-    length = 0;
-    for (let index = 0; index < lengthBytes; index++) {
-      length = length * 256 + bytes[valueStart + index];
-    }
-    valueStart += lengthBytes;
-  }
-  const end = valueStart + length;
-  if (end > bytes.length) throw new Error("Truncated support ECC key.");
-  return { tag, value: bytes.subarray(valueStart, end), end };
-}
-
-function derChildren(sequence: Uint8Array): DerElement[] {
-  const children: DerElement[] = [];
-  let offset = 0;
-  while (offset < sequence.length) {
-    const child = readDerElement(sequence, offset);
-    children.push(child);
-    offset = child.end;
-  }
-  return children;
-}
-
-function privateScalarFromBytes(encoded: Uint8Array): bigint {
-  if (encoded.length === 32) return bytesToBigInt(encoded);
-
-  const pkcs8 = readDerElement(encoded, 0);
-  if (pkcs8.tag !== 0x30 || pkcs8.end !== encoded.length) {
-    throw new Error("SUPPORT_ECC_PRIVATE_KEY_B64 must contain a 32-byte scalar or a P-256 PKCS#8 key.");
-  }
-  const privateKeyOctets = derChildren(pkcs8.value).find((element) => element.tag === 0x04);
-  if (!privateKeyOctets) throw new Error("P-256 private scalar is missing from the support key.");
-  const ecPrivateKey = readDerElement(privateKeyOctets.value, 0);
-  if (ecPrivateKey.tag !== 0x30 || ecPrivateKey.end !== privateKeyOctets.value.length) {
-    throw new Error("Malformed P-256 private key.");
-  }
-  const scalarOctets = derChildren(ecPrivateKey.value).find(
-    (element) => element.tag === 0x04 && element.value.length === 32,
-  );
-  if (!scalarOctets) throw new Error("P-256 private scalar is missing from the support key.");
-  return bytesToBigInt(scalarOctets.value);
-}
-
-function getPrivateScalar(): bigint {
-  const encoded = process.env.SUPPORT_ECC_PRIVATE_KEY_B64;
-  if (!encoded) {
-    throw new Error("SUPPORT_ECC_PRIVATE_KEY_B64 is required. Run npm run db:generate-support-key and configure the output.");
-  }
-  const scalar = privateScalarFromBytes(Buffer.from(encoded, "base64"));
-  if (scalar <= 0n || scalar >= ORDER) throw new Error("The support ECC private scalar is out of range.");
-  return scalar;
 }
 
 function encodePoint(point: EllipticPoint): Uint8Array {
@@ -211,17 +149,32 @@ function contextString(context: SupportMessageContext): string {
   ]);
 }
 
-function eccMacInput(envelope: Omit<EncryptedSupportMessageV2, "mac">, context: string): string {
-  return JSON.stringify([envelope.version, envelope.plaintextLength, envelope.ciphertext, context]);
+type SupportEnvelopeWithoutMac =
+  | Omit<EncryptedSupportMessageV2, "mac">
+  | Omit<EncryptedSupportMessageV3, "mac">;
+
+function eccMacInput(envelope: SupportEnvelopeWithoutMac, context: string): string {
+  if (envelope.version === 2) {
+    return JSON.stringify([envelope.version, envelope.plaintextLength, envelope.ciphertext, context]);
+  }
+  return JSON.stringify([
+    envelope.version,
+    envelope.keyVersion,
+    envelope.plaintextLength,
+    envelope.ciphertext,
+    context,
+  ]);
 }
 
 export function encryptSupportMessage(
   plaintext: string,
   context: SupportMessageContext,
-): EncryptedSupportMessageV2 {
-  const privateScalar = getPrivateScalar();
-  const recipientPublicKey = scalarMultiply(CURVE, privateScalar);
-  if (!recipientPublicKey) throw new Error("The support ECC private key produced an invalid public key.");
+  keyring: SupportEccKeyring,
+): EncryptedSupportMessageV3 {
+  const activeKey = keyring.keys.get(keyring.activeKeyVersion);
+  if (!activeKey || !activeKey.publicKey) {
+    throw new Error(`The active support ECC key ${keyring.activeKeyVersion} is unavailable.`);
+  }
 
   const plaintextBytes = textEncoder.encode(plaintext);
   if (plaintextBytes.length === 0 || plaintextBytes.length > MAX_PLAINTEXT_BYTES) {
@@ -236,7 +189,7 @@ export function encryptSupportMessage(
     const messagePoint = encodePlaintextBlock(block);
     const ephemeralScalar = randomScalar(ORDER);
     const ephemeralPoint = scalarMultiply(CURVE, ephemeralScalar);
-    const sharedPoint = scalarMultiply(CURVE, ephemeralScalar, recipientPublicKey);
+    const sharedPoint = scalarMultiply(CURVE, ephemeralScalar, activeKey.publicKey);
     if (!ephemeralPoint || !sharedPoint) throw new Error("ECC encryption generated an invalid point.");
 
     encryptedPoints.push(encodePoint(ephemeralPoint), encodePoint(pointAdd(CURVE, messagePoint, sharedPoint)));
@@ -244,7 +197,8 @@ export function encryptSupportMessage(
   }
 
   const envelopeWithoutMac = {
-    version: 2 as const,
+    version: 3 as const,
+    keyVersion: activeKey.keyVersion,
     plaintextLength: plaintextBytes.length,
     ciphertext: Buffer.from(concatBytes(encryptedPoints)).toString("base64url"),
   };
@@ -257,7 +211,24 @@ function decryptVersion2(
   context: SupportMessageContext,
   privateScalar: bigint,
 ): string {
-  const envelope = EccElGamalEnvelopeSchema.parse(candidate);
+  const envelope = EccElGamalV2EnvelopeSchema.parse(candidate);
+  return decryptEnvelope(envelope, context, privateScalar);
+}
+
+function decryptVersion3(
+  candidate: unknown,
+  context: SupportMessageContext,
+  privateScalar: bigint,
+): string {
+  const envelope = EccElGamalV3EnvelopeSchema.parse(candidate);
+  return decryptEnvelope(envelope, context, privateScalar);
+}
+
+function decryptEnvelope(
+  envelope: EncryptedSupportMessageV2 | EncryptedSupportMessageV3,
+  context: SupportMessageContext,
+  privateScalar: bigint,
+): string {
   const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
   if (ciphertext.toString("base64url") !== envelope.ciphertext) {
     throw new Error("Malformed support message ciphertext encoding.");
@@ -306,6 +277,7 @@ function decryptVersion2(
 export function decryptSupportMessage(
   candidate: unknown,
   context: SupportMessageContext,
+  keyring: SupportEccKeyring,
 ): string {
   if (typeof candidate !== "object" || candidate === null || !("version" in candidate)) {
     throw new Error("Unsupported support message envelope.");
@@ -314,7 +286,14 @@ export function decryptSupportMessage(
     throw new Error("This legacy AES-GCM message is unavailable in the ECC-only project build.");
   }
   if (candidate.version === 2) {
-    return decryptVersion2(candidate, context, getPrivateScalar());
+    const key = keyring.keys.get(keyring.legacyKeyVersion);
+    if (!key) throw new Error(`Legacy support ECC key ${keyring.legacyKeyVersion} is unavailable.`);
+    return decryptVersion2(candidate, context, key.privateScalar);
+  }
+  if (candidate.version === 3 && "keyVersion" in candidate && typeof candidate.keyVersion === "string") {
+    const key = keyring.keys.get(candidate.keyVersion);
+    if (!key) throw new Error(`Support ECC key ${candidate.keyVersion} is unavailable.`);
+    return decryptVersion3(candidate, context, key.privateScalar);
   }
   throw new Error("Unsupported support message envelope version.");
 }
