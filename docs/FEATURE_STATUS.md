@@ -18,11 +18,11 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
 | 3. Password hashing and salting | Implemented | From-scratch SHA-256 (FIPS 180-4) with per-user CSPRNG salt, key stretching (10,000 rounds), and constant-time verification |
 | 5. Two-step authentication | Implemented | Mandatory sign-up QR code setup (local `qrcode`) + from-scratch RFC 6238 TOTP (HMAC-SHA1, universal app compatibility) enforced on every login |
-| 6. Key management | Implemented | Versioned RSA registry, KEK-protected key references, public-key endpoint, and resumable verified rotation for all sensitive user-linked record payloads |
+| 6. Key management | Implemented (academic) | Versioned RSA and P-256 ECC registries, server-only private-key environment references, public-key endpoints, and server-side activation/rotation |
 | 7. User and post/profile operations | Partial | Book reviews support create/view/edit; review bodies are RSA-encrypted at rest; profile editing is implemented; general posts are not implemented |
 | 8. Encrypted critical data storage | Partial | Sensitive user-linked values are encrypted separately in their matching mirror columns; public library/catalog/copy records remain plaintext, and password values are stored as salted hashes |
 | 9. Message authentication codes | Partial | From-scratch RFC 2104 HMAC-SHA256 implemented (`src/lib/mac.ts`), used by TOTP and support-message integrity; other persisted record integrity tags are not wired |
-| 10. Exclusive asymmetric encryption | Implemented (academic) | Support messages use custom P-256 EC-ElGamal point encryption; the database rejects non-ECC envelopes, and the custom BigInt ECC is not production-safe |
+| 10. Exclusive asymmetric encryption | Implemented (academic) | Protected user-linked data uses custom RSA; new support messages use custom P-256 EC-ElGamal envelopes with a key version. HMAC is used for integrity, not encryption |
 | 11. Role-based access control | Implemented | Separate admin, librarian, and member permissions, including the library-scoped support queue |
 | 12. Secure session management | Partial | JWT sessions and protected cookies exist; custom hijacking controls remain absent |
 | 13. Human librarian support chat | Implemented | Per-library issues, private member inboxes, shared staff queue, persistent history, replies, and issue resolution |
@@ -161,7 +161,7 @@ Changed files:
 
 ### 6. Key management
 
-Status: Implemented
+Status: Implemented (academic)
 
 - `scripts/generate-rsa-keys.ts` generates the data RSA pair and, with `--kek`, a separate RSA Key-Encryption-Key.
 - `supabase/migrations/20270101000000_rsa_key_management.sql`, `20270101010000_rsa_rotation_lifecycle.sql`, `20270101020000_sensitive_record_encryption.sql`, `20270101030000_sensitive_record_mirror_encryption.sql`, and `20270101040000_sensitive_record_field_columns.sql` create `rsa_key_records`, enforce a single active key, provide transactional activation, move protected-record uniqueness indexes to encrypted lookup values, and store sensitive mirror values as per-column ciphertext.
@@ -180,6 +180,11 @@ Status: Implemented
   5. If interrupted before activation, rerun the same command: it resumes with the prepared key and skips completed fields. Keep retired private-key secrets so any remaining old-version ciphertext stays decryptable. Restart app instances after successful activation.
 - The command is local-demo-only; it does not apply the one-time SQL migrations or manage hosted secret stores. A prepared maintenance window can use `npm run db:rotate-rsa-key -- --yes` to skip the interactive confirmation.
 - **Security limitation:** this project’s custom textbook RSA has no secure padding and must not protect real production personal data.
+- Support ECC now follows the same registry lifecycle: `support_ecc_key_records` stores public P-256 coordinates and lifecycle status; its KEK-encrypted payload binds the public metadata to a private-key environment-variable reference, never to the ECC private scalar itself. `SUPPORT_ECC_PRIVATE_KEY_B64` bootstraps `support-ecc-v1`; subsequent rotations use versioned server variables such as `SUPPORT_ECC_V2_PRIVATE_KEY_B64`.
+- `GET /api/support-keys` distributes only the active public point. The ECC rotation command is `npm run db:rotate-support-ecc-key`; it stages a prepared key and activates it through `activate_support_ecc_key_version`. Retired private keys must remain configured to read messages encrypted to those versions.
+- New support messages use ECC envelope version 3 and carry `keyVersion`. Existing version-two messages have no key version and continue to use `SUPPORT_ECC_LEGACY_KEY_VERSION` (default `support-ecc-v1`). Rotation does not rewrite existing messages.
+- Apply `supabase/migrations/20270101070000_support_ecc_key_management.sql` before using ECC key registration, the public-key endpoint, or rotation. The migration is committed but must be applied separately to each Supabase project.
+- Like the RSA rotation script, the ECC rotation script is for the local academic demo; it writes secrets to ignored `.env.local` and does not update a hosted secret manager.
 
 Local setup commands:
 
@@ -210,7 +215,7 @@ Sensitive user-linked application records are RSA-encrypted at rest as complete 
 
 The approved scope leaves library configuration, public book-catalog records, and copy inventory outside application-level encryption. Passwords are never stored as plaintext; password hashes remain salted hashes inside the encrypted user document. RSA public-key metadata remains public, private exponents remain server-only environment secrets, and the key envelope is already KEK-protected. Consequently Feature 8 remains partial under a strict interpretation that also treats public catalog/inventory data as critical. The project's custom textbook RSA is academic-only and is not production-secure.
 
-Support message bodies are encrypted at rest with a from-scratch P-256 EC-ElGamal implementation and authenticated with from-scratch HMAC-SHA-256. The seven legacy version-one AES-GCM messages were removed from the connected demo database, and a database constraint now accepts only version-two ECC envelopes. The UI still reports legacy envelopes as unavailable if one is encountered in an imported snapshot.
+Support message bodies are encrypted at rest with a from-scratch P-256 EC-ElGamal implementation and authenticated with from-scratch HMAC-SHA-256. The seven legacy version-one AES-GCM messages were removed from the connected demo database. The new support ECC key-management migration lets the database accept retained version-two and new version-three ECC envelopes. The UI still reports any legacy version-one envelope as unavailable if one is encountered in an imported snapshot.
 
 Relevant files:
 
@@ -230,11 +235,11 @@ Relevant files:
 
 ### 10. Exclusive asymmetric encryption
 
-Status: Partial (academic)
+Status: Implemented for the academic project scope; not production-secure.
 
-New support messages use direct P-256 EC-ElGamal point encryption: the finite-field point addition, scalar multiplication, message-to-point encoding, and point serialization are implemented in TypeScript with `BigInt`, following the algorithms in `reference/23301589_ahmedreazashrafi_lab8.py`. A from-scratch HMAC-SHA-256 authenticates the envelope and its library/issue/sender context. Random scalars come from Node's cryptographically secure random source; the existing P-256 private key remains server-only.
+New support messages use direct P-256 EC-ElGamal point encryption: the finite-field point addition, scalar multiplication, message-to-point encoding, and point serialization are implemented in TypeScript with `BigInt`, following the algorithms in `reference/23301589_ahmedreazashrafi_lab8.py`. New version-three envelopes include the ECC key version so the server can select the corresponding retired or active private key. A from-scratch HMAC-SHA-256 authenticates the envelope and its library/issue/sender context; HMAC is an integrity mechanism, not encryption. Random scalars come from the platform's cryptographically secure random source; private ECC scalars remain server-only.
 
-The connected database contains no version-one AES-GCM messages, and its envelope constraint requires version two. New messages use asymmetric ECC encryption; HMAC is used only for integrity. Custom BigInt ECC is not constant-time or independently reviewed, and the message-to-point mapping is an academic adaptation rather than a standard encryption scheme. Do not rely on it for real personal or production data. The custom textbook RSA used for other protected records also has no secure padding and is not production-secure.
+The connected database contains no version-one AES-GCM messages. After the support ECC key-management migration is applied, its envelope constraint accepts retained version-two ECC messages and new version-three messages with a key-version field in the expected format. Custom BigInt ECC is not constant-time or independently reviewed, and the message-to-point mapping is an academic adaptation rather than a standard encryption scheme. Do not rely on it for real personal or production data. The custom textbook RSA used for other protected records also has no secure padding and is not production-secure.
 
 Relevant files:
 
@@ -287,9 +292,10 @@ Status: Implemented
 
 - Members create one issue per new question and can read/reply only to their own issues in the current library.
 - Librarians and admins share a library-scoped queue, can inspect complete message history, reply, and resolve any issue.
-- Message bodies use custom P-256 EC-ElGamal point encryption and a context-bound from-scratch HMAC-SHA-256. Legacy version-one messages were removed from the connected demo database; new writes and the database constraint require version two. Issue status, sender IDs/roles, timestamps, and library IDs remain queryable metadata.
+- Message bodies use custom P-256 EC-ElGamal point encryption and a context-bound from-scratch HMAC-SHA-256. Legacy version-one messages were removed from the connected demo database; new writes use version-three envelopes with a key version, while old version-two ECC envelopes remain readable with the initial key. Issue status, sender IDs/roles, timestamps, and library IDs remain queryable metadata.
 - This is not end-to-end encryption: the server holds the private key and decrypts only after application authentication and authorization.
-- Generate a stable key with `npm run db:generate-support-key`, set the resulting `SUPPORT_ECC_PRIVATE_KEY_B64` on the server, and back it up. Losing or replacing the key prevents decryption of existing support messages.
+- Generate the initial key with `npm run db:generate-support-key`; the server registers the derived public point in `support_ecc_key_records`. Private scalars are server-only environment variables and the registry stores a KEK-encrypted environment-variable reference. Losing a referenced private key prevents decryption of messages using that version.
+- `GET /api/support-keys` exposes only the active public point. Rotate with `npm run db:rotate-support-ecc-key`; retired keys remain available for old messages. The support ECC registry migration must be applied before first use.
 - If the key is missing, sending a message returns a localized configuration error instead of a generic failure.
 - The p=23 curve from the ECC reference is used only for arithmetic test vectors; support messages use P-256. This custom BigInt ECC is educational, not constant-time or production-reviewed.
 - Reference materials: `reference/23341006_muhtasimfaiyazkhan_l4.py` and `reference/23301589_ahmedreazashrafi_lab8.py`.

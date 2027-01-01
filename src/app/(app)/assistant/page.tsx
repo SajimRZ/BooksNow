@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db/client";
 import { decryptSupportMessage } from "@/lib/support-crypto";
+import { getSupportEccKeyring } from "@/lib/support-key-management";
 import { requireUser } from "@/lib/session";
 import { can } from "@/lib/permissions";
 import { supportIssueQuery } from "@/lib/support-access";
@@ -33,6 +34,9 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
         .sort({ createdAt: 1 })
         .toArray()
     : [];
+  const supportKeyring = messageDocs.some((message) => message.envelope.version !== 1)
+    ? await getSupportEccKeyring()
+    : null;
   const userIds = [
     ...new Set([
       ...issueDocs.map((issue) => issue.userId),
@@ -54,25 +58,35 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
         id: selectedIssue._id,
         userName: userNames.get(selectedIssue.userId) ?? "Reader",
         status: selectedIssue.status,
-        messages: messageDocs.map((message) => ({
-          id: message._id,
-          senderId: message.senderId,
-          senderName: userNames.get(message.senderId) ?? "Reader",
-          senderRole: message.senderRole,
-          body:
-            message.envelope.version === 1
-              ? null
-              : decryptSupportMessage(message.envelope, {
-                  libraryId: message.libraryId,
-                  issueId: message.issueId,
-                  messageId: message._id,
-                  senderId: message.senderId,
-                  issueOwnerId: selectedIssue.userId,
-                  senderRole: message.senderRole,
-                  createdAt: message.createdAt,
-                }),
-          createdAt: i18n.date(message.createdAt, "dateTime"),
-        })),
+        messages: messageDocs.map((message) => {
+          let body: string | null = null;
+          if (message.envelope.version !== 1) {
+            if (!supportKeyring) {
+              throw new Error("Support ECC keyring was not loaded for an encrypted message.");
+            }
+            body = decryptSupportMessage(
+              message.envelope,
+              {
+                libraryId: message.libraryId,
+                issueId: message.issueId,
+                messageId: message._id,
+                senderId: message.senderId,
+                issueOwnerId: selectedIssue.userId,
+                senderRole: message.senderRole,
+                createdAt: message.createdAt,
+              },
+              supportKeyring,
+            );
+          }
+          return {
+            id: message._id,
+            senderId: message.senderId,
+            senderName: userNames.get(message.senderId) ?? "Reader",
+            senderRole: message.senderRole,
+            body,
+            createdAt: i18n.date(message.createdAt, "dateTime"),
+          };
+        }),
       }
     : null;
 
