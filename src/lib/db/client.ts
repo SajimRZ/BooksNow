@@ -6,7 +6,11 @@ import { encryptExistingUserFields, protectUserCollection } from "@/lib/user-enc
 import { encryptExistingReviewBodies, protectReviewCollection } from "@/lib/review-encryption";
 import { hashExistingPasswords } from "@/lib/password-hash";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { ensureActiveRsaKeyRecord, loadRsaKeyring } from "@/lib/key-management";
+import {
+  assertSensitiveRecordEncryptionSchema,
+  ensureActiveRsaKeyRecord,
+  loadRsaKeyring,
+} from "@/lib/key-management";
 import type { UserEncryptionKeyring } from "@/lib/user-encryption";
 import {
   createDocumentCollections,
@@ -64,13 +68,15 @@ export function createMemoryDb(): DB {
 
 async function createDb(): Promise<DB> {
   const supabase = createServerSupabaseClient();
+  await assertSensitiveRecordEncryptionSchema(supabase);
   await ensureActiveRsaKeyRecord(supabase);
   const keyring = await loadRsaKeyring(supabase);
-  const { store } = createDocumentCollections(supabase);
+  const { store, encryptExistingSensitiveDocuments } = createDocumentCollections(supabase, keyring);
   const rawUsers = new DocumentCollection<StoredDoc<User>>("users", store);
   const rawReviews = new DocumentCollection<StoredDoc<Review>>("reviews", store);
   await encryptExistingUserFields(rawUsers, keyring);
   await encryptExistingReviewBodies(rawReviews, keyring);
+  await encryptExistingSensitiveDocuments();
   await hashExistingPasswords(rawUsers);
   const db = wrapStore(store, supabase, true, keyring);
 

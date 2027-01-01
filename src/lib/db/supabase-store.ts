@@ -1,6 +1,15 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  decryptSensitiveDocument,
+  encryptSensitiveDocument,
+  hasEncryptedSensitiveFieldProjection,
+  isRsaProtectedDocument,
+  RSA_PROTECTED_COLLECTIONS,
+  type RsaProtectedDocument,
+} from "@/lib/sensitive-record-encryption";
+import type { UserEncryptionKeyring } from "@/lib/user-encryption";
 
 export type StoredDocument = Record<string, unknown> & { _id: string };
 type Query = Record<string, unknown>;
@@ -127,6 +136,77 @@ class SupabaseDocumentStore implements DocumentStore {
   async clear(collection: string): Promise<void> {
     const { error } = await this.client.from("app_documents").delete().eq("collection", collection);
     if (error) throw supabaseError(error);
+  }
+}
+
+export class RsaProtectedDocumentStore implements DocumentStore {
+  constructor(
+    private readonly store: DocumentStore,
+    private readonly keyring: UserEncryptionKeyring,
+  ) {}
+
+  async list(collection: string): Promise<Row[]> {
+    const rows = await this.store.list(collection);
+    if (!(RSA_PROTECTED_COLLECTIONS as readonly string[]).includes(collection)) return rows;
+    return rows.map((row) => ({
+      ...row,
+      document: reviveDates(
+        decryptSensitiveDocument(collection, row.document as RsaProtectedDocument, this.keyring),
+      ) as StoredDocument,
+    }));
+  }
+
+  async insert(collection: string, documents: StoredDocument[]): Promise<void> {
+    await this.store.insert(
+      collection,
+      documents.map((document) =>
+        encryptSensitiveDocument(collection, document as RsaProtectedDocument, this.keyring),
+      ),
+    );
+  }
+
+  async update(collection: string, row: Row, document: StoredDocument): Promise<boolean> {
+    return this.store.update(
+      collection,
+      row,
+      encryptSensitiveDocument(collection, document as RsaProtectedDocument, this.keyring),
+    );
+  }
+
+  delete(collection: string, row: Row): Promise<boolean> {
+    return this.store.delete(collection, row);
+  }
+
+  clear(collection: string): Promise<void> {
+    return this.store.clear(collection);
+  }
+
+  async encryptExistingDocuments(): Promise<number> {
+    let migrated = 0;
+    for (const collection of RSA_PROTECTED_COLLECTIONS) {
+      const rows = await this.store.list(collection);
+      for (const row of rows) {
+        const document = row.document as RsaProtectedDocument;
+        const plaintextDocument = isRsaProtectedDocument(document)
+          ? decryptSensitiveDocument(collection, document, this.keyring)
+          : document;
+        if (
+          isRsaProtectedDocument(document) &&
+          hasEncryptedSensitiveFieldProjection(collection, document, plaintextDocument, this.keyring)
+        ) {
+          continue;
+        }
+        const protectedDocument = encryptSensitiveDocument(collection, plaintextDocument, this.keyring);
+        const updated = await this.store.update(collection, row, protectedDocument);
+        if (!updated) {
+          throw new Error(
+            `Sensitive ${collection} record ${row.id} changed during encryption; restart the app to resume.`,
+          );
+        }
+        migrated++;
+      }
+    }
+    return migrated;
   }
 }
 
@@ -539,11 +619,21 @@ export class DocumentCollection<T extends StoredDocument> {
 
 export type DatabaseClient = SupabaseClient | null;
 
-export function createDocumentCollections(client: SupabaseClient): {
+export function createDocumentCollections(
+  client: SupabaseClient,
+  keyring?: UserEncryptionKeyring,
+): {
   store: DocumentStore;
   client: SupabaseClient;
+  encryptExistingSensitiveDocuments: () => Promise<number>;
 } {
-  return { store: new SupabaseDocumentStore(client), client };
+  const rawStore = new SupabaseDocumentStore(client);
+  const protectedStore = keyring ? new RsaProtectedDocumentStore(rawStore, keyring) : null;
+  return {
+    store: protectedStore ?? rawStore,
+    client,
+    encryptExistingSensitiveDocuments: () => protectedStore?.encryptExistingDocuments() ?? Promise.resolve(0),
+  };
 }
 
 export function createMemoryStore(): DocumentStore {

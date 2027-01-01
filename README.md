@@ -39,7 +39,8 @@ npm install
 npm run db:generate-rsa-keys
 # Add the generated RSA_* values to your local environment and protect RSA_PRIVATE_EXPONENT.
 # Apply supabase/migrations/20261231010000_app_documents.sql in the Supabase SQL Editor.
-# Also apply both rsa_key_management and rsa_rotation_lifecycle migrations.
+# Also apply rsa_key_management, rsa_rotation_lifecycle, sensitive_record_encryption,
+# sensitive_record_mirror_encryption, and sensitive_record_field_columns migrations.
 npm run db:setup
 npm run dev
 ```
@@ -57,7 +58,7 @@ Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, th
 
 ### RSA key management
 
-Apply `supabase/migrations/20270101000000_rsa_key_management.sql` and `supabase/migrations/20270101010000_rsa_rotation_lifecycle.sql`, then generate and configure both RSA key pairs:
+Apply `supabase/migrations/20270101000000_rsa_key_management.sql`, `supabase/migrations/20270101010000_rsa_rotation_lifecycle.sql`, `supabase/migrations/20270101020000_sensitive_record_encryption.sql`, `supabase/migrations/20270101030000_sensitive_record_mirror_encryption.sql`, and `supabase/migrations/20270101040000_sensitive_record_field_columns.sql` in order, then generate and configure both RSA key pairs:
 
 ```bash
 npm run db:generate-rsa-keys -- --kek
@@ -68,7 +69,7 @@ The KEK private exponent (`RSA_KEK_PRIVATE_EXPONENT`) is server-only and should 
 
 User ciphertexts include their RSA key version, so the server can decrypt values using retired keys while a migration is in progress. The server loads active/decryption keys from the Supabase registry and resolves private exponents from server-only environment variables. `GET /api/keys` returns only the active public modulus, exponent, and key version; private values are never sent to clients.
 
-Book review text uses the same versioned RSA keyring: Supabase stores the encrypted body, while the server decrypts it before displaying reviews to readers. Ratings and review metadata remain queryable. Existing review bodies are encrypted during database initialization; no SQL schema migration is required because the JSONB document shape is unchanged.
+Sensitive user-linked records use the same versioned RSA keyring. User, membership, loan, hold, fine, notification, review, and activity JSON documents are encrypted as payloads and transparently decrypted by the server before application queries. Their normalized Supabase Realtime mirrors keep the existing field-named columns, with each non-null value stored as its own versioned RSA ciphertext; only the random row ID remains plaintext. The database trigger rejects protected writes without a complete per-field ciphertext projection. Public library, book-catalog, and copy-inventory records remain outside this sensitive-only scope. The `app_documents` table retains random row IDs and RSA-encrypted lookup tokens for uniqueness constraints; an open-loan flag is retained as minimal index metadata. Existing sensitive records are encrypted during database initialization.
 
 The RSA SQL migrations are a one-time database setup prerequisite. For each local demo rotation, stop every app instance and background job, back up `.env.local` and the database, then run this single command:
 
@@ -76,7 +77,7 @@ The RSA SQL migrations are a one-time database setup prerequisite. For each loca
 npm run db:rotate-rsa-key
 ```
 
-Type `ROTATE` at the confirmation prompt. The command checks that the database migrations are present, stages a new key and its private exponent in ignored `.env.local`, migrates user fields and review bodies in stable batches, verifies that each value decrypts with the new key, and switches the active key transactionally. If interrupted before activation, rerun the same command; already-migrated fields are skipped. A completed activation needs no rerun. The previous key remains retired and is needed to read any data still carrying its version. Keep all retired private-key secrets and KEK backups until you have independently verified the migration and backups. Restart app instances after activation. For a prepared maintenance window in a non-interactive terminal, `--yes` skips the confirmation prompt.
+Type `ROTATE` at the confirmation prompt. The command checks that the database migrations are present, stages a new key and its private exponent in ignored `.env.local`, migrates protected records in stable batches, verifies every payload and lookup token with the new key, and switches the active key transactionally. If interrupted before activation, rerun the same command; already-migrated records are skipped. A completed activation needs no rerun. The previous key remains retired and is needed to read any data still carrying its version. Keep all retired private-key secrets and KEK backups until you have independently verified the migration and backups. Restart app instances after activation. For a prepared maintenance window in a non-interactive terminal, `--yes` skips the confirmation prompt.
 
 This rotation script is for the local academic demo: it writes new secrets to `.env.local` and is not a hosted secret-manager workflow. Never put private exponents in a `NEXT_PUBLIC_*` variable or expose them through the public-key endpoint.
 
@@ -86,7 +87,7 @@ The app keeps Auth.js credentials/JWT sessions; it does not use Supabase Auth or
 
 1. Import the repo in Vercel and configure the Supabase URL, publishable key, and server-only secret.
 2. Set `AUTH_SECRET`, the data RSA key values, all three `RSA_KEK_*` values, and `CRON_SECRET`.
-3. Apply the app-documents, RSA key-management, and RSA rotation-lifecycle SQL migrations in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
+3. Apply the app-documents, RSA key-management, RSA rotation-lifecycle, sensitive-record-encryption, sensitive-record-mirror-encryption, and sensitive-record-field-columns SQL migrations in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
 
 ## Tech
 

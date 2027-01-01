@@ -269,6 +269,22 @@ export async function ensureActiveRsaKeyRecord(supabase: SupabaseClient): Promis
   });
 }
 
+export async function assertSensitiveRecordEncryptionSchema(supabase: SupabaseClient): Promise<void> {
+  const { data, error } = await supabase
+    .from("rsa_document_encryption_schema")
+    .select("version")
+    .eq("version", 3)
+    .maybeSingle();
+  if (error) {
+    throw new Error(`Sensitive record encryption schema lookup failed: ${error.message}`);
+  }
+  if (!data) {
+    throw new Error(
+      "Sensitive record encryption migrations are missing. Apply supabase/migrations/20270101020000_sensitive_record_encryption.sql, supabase/migrations/20270101030000_sensitive_record_mirror_encryption.sql, and supabase/migrations/20270101040000_sensitive_record_field_columns.sql before starting BooksNow.",
+    );
+  }
+}
+
 export function createNextRsaKeyPair(): RsaKeyPair {
   return generateRsaKeyPair();
 }
