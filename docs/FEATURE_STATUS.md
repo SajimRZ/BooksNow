@@ -51,7 +51,7 @@ Session behavior:
 - Sets `iat` and `exp` claims when a user signs in.
 - Rejects expired JWTs in the JWT callback.
 - Uses `DEBUG_SESSION_TIMEOUT_SECONDS` to override the timeout for debugging.
-- Defaults to 30 days (2,592,000 seconds).
+- Defaults to 24 hours (86,400 seconds) from sign-in; this is not an inactivity timeout.
 
 Note: Google Sign-In requires `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (or `GOOGLE_CLIENT_ID` on the server) in `.env.local`.
 
