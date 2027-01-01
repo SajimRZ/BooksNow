@@ -359,6 +359,10 @@ export const en = {
   },
   settings: {
     description: "Rules for {library}. Every library sets its own.",
+    profile: "Your profile",
+    profileBody: "Update the name, email address, and profile image associated with your account.",
+    profileImage: "Profile image URL",
+    profileImageHint: "Use an http(s) image URL, or leave blank to use your initials.",
     libraries: "Libraries",
     librariesBody: "Each library has its own catalogue, copies, members, roles, rules and reports. People can belong to several with a different role in each.",
     current: "Current",
@@ -715,6 +719,7 @@ export const en = {
     reviewNotFound: "Review not found.",
     reviewOwn: "You can only delete your own review.",
     ownRole: "You can't change your own role.",
+    emailInUse: "That email address is already associated with another account.",
     alreadyRole: {
       admin: "{person} is already an admin here.",
       librarian: "{person} is already a librarian here.",

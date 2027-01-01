@@ -9,6 +9,14 @@ export type RsaKeyPair = {
   privateExponent: bigint;
 };
 
+export type UserEncryptionKeyring = {
+  activeVersion: string;
+  legacyVersion: string;
+  keys: ReadonlyMap<string, RsaKeyPair>;
+};
+
+type VersionedCiphertext = { version: string; ciphertext: string };
+
 function secureRandomBytes(length: number): Uint8Array {
   return globalThis.crypto.getRandomValues(new Uint8Array(length));
 }
@@ -59,10 +67,99 @@ function bigIntToBytes(value: bigint, length: number): Buffer {
   return Buffer.from(hex, "hex");
 }
 
-function isRsaCiphertext(value: string, key: RsaKeyPair): boolean {
+export function isRsaCiphertext(value: string, key: RsaKeyPair): boolean {
   if (!value) return false;
   const ciphertextWidth = Math.ceil(bitLength(key.modulus) / 4);
   return value.split(".").every((block) => block.length === ciphertextWidth && /^[\da-f]+$/i.test(block));
+}
+
+function parseVersionedCiphertext(value: string): VersionedCiphertext | null {
+  const separator = value.indexOf(":");
+  if (separator <= 0) return null;
+  const version = value.slice(0, separator);
+  const ciphertext = value.slice(separator + 1);
+  if (!/^rsa-[a-zA-Z0-9._-]+$/.test(version) || !ciphertext) return null;
+  return { version, ciphertext };
+}
+
+export function getRsaCiphertextKeyVersion(value: string): string | null {
+  return parseVersionedCiphertext(value)?.version ?? null;
+}
+
+function markCiphertext(version: string, ciphertext: string): string {
+  if (!/^rsa-[a-zA-Z0-9._-]+$/.test(version)) {
+    throw new Error(`Invalid RSA key version: ${version}`);
+  }
+  return `${version}:${ciphertext}`;
+}
+
+function environmentKeyring(): UserEncryptionKeyring {
+  const version = process.env.RSA_ACTIVE_KEY_VERSION?.trim() || "rsa-v1";
+  return {
+    activeVersion: version,
+    legacyVersion: process.env.RSA_LEGACY_KEY_VERSION?.trim() || version,
+    keys: new Map([[version, getRsaKeyPair()]]),
+  };
+}
+
+function decryptMarkedValue(versioned: VersionedCiphertext, keyring: UserEncryptionKeyring): string {
+  const key = keyring.keys.get(versioned.version);
+  if (!key) throw new Error(`RSA decryption key is unavailable for ${versioned.version}.`);
+  if (!isRsaCiphertext(versioned.ciphertext, key)) {
+    throw new Error(`Stored RSA ciphertext is malformed for ${versioned.version}.`);
+  }
+  return decryptRsaText(versioned.ciphertext, key);
+}
+
+export function encryptVersionedText(value: string, keyring: UserEncryptionKeyring): string {
+  const activeKey = keyring.keys.get(keyring.activeVersion);
+  if (!activeKey) throw new Error(`Active RSA encryption key is unavailable for ${keyring.activeVersion}.`);
+  return markCiphertext(keyring.activeVersion, encryptRsaText(value, activeKey));
+}
+
+export function decryptVersionedText(value: string, keyring: UserEncryptionKeyring): string {
+  const versioned = parseVersionedCiphertext(value);
+  return versioned ? decryptMarkedValue(versioned, keyring) : value;
+}
+
+export function reencryptVersionedTextForKey(
+  value: string,
+  keyring: UserEncryptionKeyring,
+  targetVersion: string,
+): string | null {
+  const current = parseVersionedCiphertext(value);
+  if (current?.version === targetVersion) return null;
+  const targetKey = keyring.keys.get(targetVersion);
+  if (!targetKey) throw new Error(`RSA encryption key is unavailable for ${targetVersion}.`);
+  const plaintext = decryptVersionedText(value, keyring);
+  return markCiphertext(targetVersion, encryptRsaText(plaintext, targetKey));
+}
+
+export function decryptVersionedUserValue(value: string, keyring: UserEncryptionKeyring): string {
+  const versioned = parseVersionedCiphertext(value);
+  if (versioned) return decryptMarkedValue(versioned, keyring);
+
+  const legacyKey = keyring.keys.get(keyring.legacyVersion);
+  if (!legacyKey) {
+    throw new Error(`Legacy RSA decryption key is unavailable for ${keyring.legacyVersion}.`);
+  }
+  return isRsaCiphertext(value, legacyKey) ? decryptRsaText(value, legacyKey) : value;
+}
+
+function encryptUserValue(value: string, keyring: UserEncryptionKeyring): string {
+  const plaintext = decryptVersionedUserValue(value, keyring);
+  return encryptVersionedText(plaintext, keyring);
+}
+
+function ciphertextAlternatives(value: string, keyring: UserEncryptionKeyring): string[] {
+  const plaintext = value.toLowerCase();
+  const alternatives: string[] = [];
+  for (const [version, key] of keyring.keys) {
+    const ciphertext = encryptRsaText(plaintext, key);
+    alternatives.push(markCiphertext(version, ciphertext));
+    if (version === keyring.legacyVersion) alternatives.push(ciphertext);
+  }
+  return alternatives;
 }
 
 export function encryptRsaText(plaintext: string, key = getRsaKeyPair()): string {
@@ -105,7 +202,11 @@ export function decryptRsaText(ciphertext: string, key = getRsaKeyPair()): strin
     const plaintext = bigIntToBytes(modPow(encrypted, key.privateExponent, key.modulus), safeBlockBytes);
     const length = plaintext.readUInt16BE(0);
     if (length > safeBlockBytes - 2) throw new Error("Stored RSA plaintext block is malformed.");
-    decoded.push(plaintext.subarray(safeBlockBytes - length, safeBlockBytes));
+    const payloadStart = safeBlockBytes - length;
+    for (let index = 2; index < payloadStart; index++) {
+      if (plaintext[index] !== 0) throw new Error("Stored RSA plaintext padding is malformed.");
+    }
+    decoded.push(plaintext.subarray(payloadStart, safeBlockBytes));
   }
 
   return Buffer.concat(decoded).toString("utf8");
@@ -205,60 +306,71 @@ export function generateRsaKeyPair(bits = 2048): RsaKeyPair {
   }
 }
 
-function encryptUserValue(value: string | null): string | null {
-  if (value === null) return null;
-  const key = getRsaKeyPair();
-  if (isRsaCiphertext(value, key)) return value;
-  return encryptRsaText(value, key);
-}
-
-function decryptUserValue(value: string | null): string | null {
-  if (value === null) return null;
-  return decryptRsaText(value);
-}
-
-function encodeUserFields<T extends Record<string, unknown>>(record: T): T {
+function encodeUserFields<T extends Record<string, unknown>>(record: T, keyring: UserEncryptionKeyring): T {
   const encoded: Record<string, unknown> = { ...record };
   for (const field of USER_FIELDS) {
     if (typeof encoded[field] === "string") {
       const value = encoded[field] as string;
-      encoded[field] = encryptUserValue(field === "email" ? value.toLowerCase() : value);
+      encoded[field] = encryptUserValue(field === "email" ? value.toLowerCase() : value, keyring);
     }
   }
   return encoded as T;
 }
 
-function decodeUserFields<T extends Record<string, unknown>>(record: T | null): T | null {
+function decodeUserFields<T extends Record<string, unknown>>(
+  record: T | null,
+  keyring: UserEncryptionKeyring,
+): T | null {
   if (!record) return null;
   const decoded: Record<string, unknown> = { ...record };
   for (const field of USER_FIELDS) {
-    if (typeof decoded[field] === "string") decoded[field] = decryptUserValue(decoded[field] as string);
+    if (typeof decoded[field] === "string") {
+      decoded[field] = decryptVersionedUserValue(decoded[field] as string, keyring);
+    }
   }
   return decoded as T;
 }
 
-function encodeEmailQuery(value: unknown): unknown {
-  if (typeof value === "string") return encryptRsaText(value.toLowerCase());
-  if (Array.isArray(value)) return value.map(encodeEmailQuery);
+function encodeEmailQuery(value: unknown, keyring: UserEncryptionKeyring): unknown {
+  if (typeof value === "string") return { $in: ciphertextAlternatives(value, keyring) };
+  if (Array.isArray(value)) return { $in: value.flatMap((item) => typeof item === "string" ? ciphertextAlternatives(item, keyring) : []) };
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([operator, operand]) => [operator, encodeEmailQuery(operand)]));
+    const operators = value as Record<string, unknown>;
+    if ("$in" in operators && Array.isArray(operators.$in)) {
+      return { ...operators, $in: operators.$in.flatMap((item) => typeof item === "string" ? ciphertextAlternatives(item, keyring) : []) };
+    }
+    if ("$eq" in operators && typeof operators.$eq === "string") {
+      return { $in: ciphertextAlternatives(operators.$eq, keyring) };
+    }
+    if ("$nin" in operators && Array.isArray(operators.$nin)) {
+      return { ...operators, $nin: operators.$nin.flatMap((item) => typeof item === "string" ? ciphertextAlternatives(item, keyring) : []) };
+    }
+    if ("$ne" in operators && typeof operators.$ne === "string") {
+      return { $nin: ciphertextAlternatives(operators.$ne, keyring) };
+    }
   }
   return value;
 }
 
-function encodeUserQuery<T>(query: T): T {
+function encodeUserQuery<T>(query: T, keyring: UserEncryptionKeyring): T {
   if (!query || typeof query !== "object" || Array.isArray(query)) return query;
   const encoded = { ...(query as Record<string, unknown>) };
-  if ("email" in encoded) encoded.email = encodeEmailQuery(encoded.email);
+  for (const [field, condition] of Object.entries(encoded)) {
+    if (field === "email") {
+      encoded[field] = encodeEmailQuery(condition, keyring);
+    } else if (["$or", "$and", "$nor"].includes(field) && Array.isArray(condition)) {
+      encoded[field] = condition.map((part) => encodeUserQuery(part, keyring));
+    }
+  }
   return encoded as T;
 }
 
-function encodeUserUpdate<T>(update: T): T {
+function encodeUserUpdate<T>(update: T, keyring: UserEncryptionKeyring): T {
   if (!update || typeof update !== "object" || Array.isArray(update)) return update;
   const encoded: Record<string, unknown> = {};
   for (const [operator, fields] of Object.entries(update as Record<string, unknown>)) {
     if (fields && typeof fields === "object" && !Array.isArray(fields)) {
-      encoded[operator] = encodeUserFields(fields as Record<string, unknown>);
+      encoded[operator] = encodeUserFields(fields as Record<string, unknown>, keyring);
     } else {
       encoded[operator] = fields;
     }
@@ -266,7 +378,10 @@ function encodeUserUpdate<T>(update: T): T {
   return encoded as T;
 }
 
-export function protectUserCollection<T extends object>(collection: T): T {
+export function protectUserCollection<T extends object>(
+  collection: T,
+  keyring = environmentKeyring(),
+): T {
   return new Proxy(collection, {
     get(target, property) {
       const method = Reflect.get(target, property, target);
@@ -274,15 +389,18 @@ export function protectUserCollection<T extends object>(collection: T): T {
 
       if (property === "findOne") {
         return async (query: unknown, ...args: unknown[]) =>
-          decodeUserFields(await Reflect.apply(method, target, [encodeUserQuery(query), ...args]));
+          decodeUserFields(await Reflect.apply(method, target, [encodeUserQuery(query, keyring), ...args]), keyring);
       }
       if (property === "findOneAndUpdate") {
         return async (query: unknown, update: unknown, ...args: unknown[]) =>
-          decodeUserFields(await Reflect.apply(method, target, [encodeUserQuery(query), encodeUserUpdate(update), ...args]));
+          decodeUserFields(
+            await Reflect.apply(method, target, [encodeUserQuery(query, keyring), encodeUserUpdate(update, keyring), ...args]),
+            keyring,
+          );
       }
       if (property === "find") {
         return (query: unknown, ...args: unknown[]) => {
-          const cursor = Reflect.apply(method, target, [encodeUserQuery(query), ...args]);
+          const cursor = Reflect.apply(method, target, [encodeUserQuery(query, keyring), ...args]);
           const protectedCursor = new Proxy(cursor, {
             get(cursorTarget, cursorProperty) {
               const cursorMethod = Reflect.get(cursorTarget, cursorProperty, cursorTarget);
@@ -294,13 +412,13 @@ export function protectUserCollection<T extends object>(collection: T): T {
                     if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
                       throw new Error("The database returned an invalid user document.");
                     }
-                    return decodeUserFields(doc as Record<string, unknown>);
+                    return decodeUserFields(doc as Record<string, unknown>, keyring);
                   });
                 };
               }
               if (cursorProperty === "next" && typeof cursorMethod === "function") {
                 return async (...cursorArgs: unknown[]) =>
-                  decodeUserFields(await Reflect.apply(cursorMethod, cursorTarget, cursorArgs));
+                  decodeUserFields(await Reflect.apply(cursorMethod, cursorTarget, cursorArgs), keyring);
               }
               if (typeof cursorMethod === "function") {
                 return (...cursorArgs: unknown[]) => {
@@ -316,15 +434,15 @@ export function protectUserCollection<T extends object>(collection: T): T {
       }
       if (property === "insertOne") {
         return (document: unknown, ...args: unknown[]) =>
-          Reflect.apply(method, target, [encodeUserFields(document as Record<string, unknown>), ...args]);
+          Reflect.apply(method, target, [encodeUserFields(document as Record<string, unknown>, keyring), ...args]);
       }
       if (property === "insertMany") {
         return (documents: unknown[], ...args: unknown[]) =>
-          Reflect.apply(method, target, [documents.map((document) => encodeUserFields(document as Record<string, unknown>)), ...args]);
+          Reflect.apply(method, target, [documents.map((document) => encodeUserFields(document as Record<string, unknown>, keyring)), ...args]);
       }
       if (property === "updateOne" || property === "updateMany") {
         return (query: unknown, update: unknown, ...args: unknown[]) =>
-          Reflect.apply(method, target, [encodeUserQuery(query), encodeUserUpdate(update), ...args]);
+          Reflect.apply(method, target, [encodeUserQuery(query, keyring), encodeUserUpdate(update, keyring), ...args]);
       }
       return method.bind(target);
     },
@@ -334,17 +452,47 @@ export function protectUserCollection<T extends object>(collection: T): T {
 export async function encryptExistingUserFields(users: {
   find(query: object): { toArray(): Promise<Array<Record<string, unknown>>> };
   updateOne(query: object, update: object): Promise<unknown>;
-}): Promise<void> {
-  const key = getRsaKeyPair();
+}, keyring = environmentKeyring()): Promise<void> {
   const documents = await users.find({}).toArray();
   for (const document of documents) {
     const fields: Record<string, unknown> = {};
     for (const field of USER_FIELDS) {
       const value = document[field];
-      if (typeof value === "string" && !isRsaCiphertext(value, key)) {
-        fields[field] = encryptUserValue(field === "email" ? value.toLowerCase() : value);
+      if (typeof value === "string" && !parseVersionedCiphertext(value)) {
+        const key = keyring.keys.get(keyring.legacyVersion);
+        if (!key) throw new Error(`Legacy RSA decryption key is unavailable for ${keyring.legacyVersion}.`);
+        const legacyCiphertext = isRsaCiphertext(value, key);
+        if (legacyCiphertext) decryptRsaText(value, key);
+        fields[field] = legacyCiphertext
+          ? markCiphertext(keyring.legacyVersion, value)
+          : markCiphertext(
+              keyring.activeVersion,
+              encryptRsaText(field === "email" ? value.toLowerCase() : value, keyring.keys.get(keyring.activeVersion)!),
+            );
       }
     }
     if (Object.keys(fields).length) await users.updateOne({ _id: document._id }, { $set: fields });
   }
+}
+
+export function reencryptUserFieldsForKey(
+  document: Record<string, unknown>,
+  sourceKeyring: UserEncryptionKeyring,
+  targetVersion: string,
+): Record<string, unknown> {
+  const targetKey = sourceKeyring.keys.get(targetVersion);
+  if (!targetKey) throw new Error(`RSA encryption key is unavailable for ${targetVersion}.`);
+  const output: Record<string, unknown> = {};
+  for (const field of USER_FIELDS) {
+    const value = document[field];
+    if (typeof value !== "string") continue;
+    const current = parseVersionedCiphertext(value);
+    if (current?.version === targetVersion) continue;
+    const plaintext = decryptVersionedUserValue(value, sourceKeyring);
+    output[field] = markCiphertext(
+      targetVersion,
+      encryptRsaText(field === "email" ? plaintext.toLowerCase() : plaintext, targetKey),
+    );
+  }
+  return output;
 }

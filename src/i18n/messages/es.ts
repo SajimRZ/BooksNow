@@ -18,6 +18,9 @@ export const es: Messages = {
     yes: "Sí",
     no: "No",
     print: "Imprimir",
+    name: "Nombre",
+    signingIn: "Iniciando sesión…",
+    creating: "Creando cuenta…",
     somethingWrong: "Algo salió mal. Inténtalo de nuevo.",
     invalidInput: "Datos no válidos.",
     you: "tú",
@@ -371,6 +374,10 @@ export const es: Messages = {
   },
   settings: {
     description: "Normas de {library}. Cada biblioteca define las suyas.",
+    profile: "Tu perfil",
+    profileBody: "Actualiza el nombre, el correo electrónico y la imagen de perfil asociados a tu cuenta.",
+    profileImage: "URL de la imagen de perfil",
+    profileImageHint: "Usa una URL de imagen http(s) o déjalo en blanco para mostrar tus iniciales.",
     libraries: "Bibliotecas",
     librariesBody:
       "Cada biblioteca tiene su propio catálogo, ejemplares, socios, roles, normas e informes. Una persona puede pertenecer a varias, con un rol distinto en cada una.",
@@ -634,6 +641,11 @@ export const es: Messages = {
   login: {
     metaTitle: "Iniciar sesión",
     welcome: "Bienvenido a BooksNow",
+    signIn: "Iniciar sesión",
+    email: "Correo electrónico",
+    password: "Contraseña",
+    noAccount: "¿No tienes cuenta?",
+    signUp: "Regístrate",
     pick: "Elige una cuenta para entrar. Cada una muestra un rol distinto.",
     browsePublic: "Explorar el catálogo sin iniciar sesión",
     headline: "Tu biblioteca, maravillosamente organizada.",
@@ -645,6 +657,14 @@ export const es: Messages = {
     feature5: "Varias bibliotecas, cada una con su catálogo, normas y multas",
     demoNote:
       "Las cuentas de demostración comparten dos bibliotecas de ejemplo: pide prestado, devuelve y edita con libertad. Todo vuelve a los datos de ejemplo cada noche a las 04:00 UTC.",
+  },
+  signup: {
+    metaTitle: "Crear cuenta",
+    createAccount: "Crear una cuenta",
+    fillIn: "Completa los datos para unirte.",
+    password: "Contraseña",
+    create: "Crear cuenta",
+    alreadyHaveAccount: "¿Ya tienes una cuenta?",
   },
   conditions: {
     new: "Nuevo",
@@ -719,6 +739,7 @@ export const es: Messages = {
     reviewNotFound: "No se encontró la reseña.",
     reviewOwn: "Solo puedes eliminar tu propia reseña.",
     ownRole: "No puedes cambiar tu propio rol.",
+    emailInUse: "Ese correo electrónico ya está asociado a otra cuenta.",
     alreadyRole: {
       admin: "{person} ya es administrador aquí.",
       librarian: "{person} ya es bibliotecario aquí.",

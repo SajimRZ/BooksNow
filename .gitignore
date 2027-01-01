@@ -44,6 +44,9 @@ next-env.d.ts
 
 # local embedded database
 /.data
+.github
+!.github/
+!.github/copilot-instructions.md
 
 # local editor/tooling files
 /.claude/
