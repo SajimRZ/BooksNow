@@ -21,7 +21,7 @@ The implementation checklist is maintained in [Feature Status](docs/FEATURE_STAT
 **Bonus**
 - **Supabase database** with server-only database access, plus a daily job for reminders and the demo reset.
 - **Authentication with roles:** admin, librarian and member, set per library and checked on the server for every action, not just hidden in the UI.
-- **Librarian support inbox:** members see only their own issues; librarians and admins share a library-scoped queue, can read complete chat histories, and resolve any issue. Message bodies use custom P-256 EC-ElGamal encryption with HMAC-SHA-256 integrity; the database accepts only ECC version-two envelopes.
+- **Librarian support inbox:** members see only their own issues; librarians and admins share a library-scoped queue, can read complete chat histories, and resolve any issue. New message bodies use custom P-256 EC-ElGamal encryption with HMAC-SHA-256 integrity and a versioned ECC key; legacy ECC version-two messages remain readable with the retained initial key.
 - **AI features** (free, no API key): an "Ask the Librarian" chat that only recommends books the library has, natural-language "smart search", personal picks, and auto-written book descriptions. Each has a non-AI fallback.
 - **Extras:** several libraries with their own rules, fines, notifications, reports with CSV exports, an activity log, a public catalogue, four languages, system-aware dark mode with a persisted preference, and a mobile layout.
 
@@ -39,7 +39,8 @@ npm run db:generate-support-key
 # Add SUPPORT_ECC_PRIVATE_KEY_B64 to the server environment and back it up securely.
 # Apply supabase/migrations/20261231010000_app_documents.sql in the Supabase SQL Editor.
 # Also apply rsa_key_management, rsa_rotation_lifecycle, sensitive_record_encryption,
-# sensitive_record_mirror_encryption, and sensitive_record_field_columns migrations.
+# sensitive_record_mirror_encryption, sensitive_record_field_columns, and
+# support_ecc_key_management migrations.
 npm run db:setup
 npm run dev
 ```
@@ -55,6 +56,7 @@ In PowerShell, use `npm.cmd` instead of `npm` if the execution policy blocks `np
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
 | `npm run db:grant-admin -- --email <email> --library <slug>` | Promote an existing member to admin after explicit confirmation |
 | `npm run db:grant-admin -- --email <email> --all-libraries` | Grant admin access across every current library after explicit confirmation |
+| `npm run db:rotate-support-ecc-key` | Stage and activate a new support ECC key while retaining old keys for decryption |
 
 ### First admin access
 
@@ -62,7 +64,11 @@ First sign up with an email address you control and complete TOTP enrollment. Th
 
 Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, the data-key `RSA_*` variables, and the server-only `RSA_KEK_*` variables from `.env.example`. The publishable key is public; the Supabase secret, all RSA private exponents, and the KEK private exponent must never be exposed in client code. Back up private keys securely: losing a key makes data encrypted with it unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
 
-The support inbox also requires `SUPPORT_ECC_PRIVATE_KEY_B64`, a Base64-encoded P-256 private scalar. `npm run db:generate-support-key` generates one using the platform secure random source; keep it stable and backed up. Support messages use custom from-scratch P-256 EC-ElGamal and HMAC-SHA-256. Legacy version-one AES-GCM messages were removed from the connected demo database; the database now rejects non-ECC support envelopes. The UI labels any legacy envelope encountered in an imported snapshot as unavailable. This custom BigInt ECC is an academic implementation, not constant-time or production-reviewed, so do not use it to protect real personal data. Support chat is encrypted at rest, not end-to-end; the server decrypts messages only after enforcing the current user's role and library scope.
+The support inbox needs an initial `SUPPORT_ECC_PRIVATE_KEY_B64` P-256 scalar. `npm run db:generate-support-key` generates it using the platform secure random source. On first use, the server derives its public point and registers it in the ECC key registry. Public points are stored in Supabase; private scalars remain in server-only environment variables. New messages use version-three envelopes that record the key version. Earlier ECC version-two messages have no key version and use `SUPPORT_ECC_LEGACY_KEY_VERSION` (default `support-ecc-v1`). Keep the initial and retired private-key variables backed up so old messages remain readable.
+
+The active public key is available from `GET /api/support-keys`; that endpoint never returns private key material. Apply `supabase/migrations/20270101070000_support_ecc_key_management.sql` before using the registry. Rotate the key with `npm run db:rotate-support-ecc-key`; the script stages a new version, activates it in Supabase, and keeps prior private-key references available for existing messages. Rotation does not re-encrypt old messages. For hosted deployments, provision the new versioned private-key secret before activating it, and restart app instances after rotation.
+
+Support message bodies use custom from-scratch P-256 EC-ElGamal and HMAC-SHA-256. Legacy version-one AES-GCM messages were removed from the connected demo database; the database rejects AES-GCM envelopes while accepting retained version-two and new version-three ECC messages. This custom BigInt ECC is an academic implementation, not constant-time or production-reviewed, so do not use it to protect real personal data. Support chat is encrypted at rest, not end-to-end; the server decrypts messages only after enforcing the current user's role and library scope.
 
 ### RSA key management
 
@@ -89,13 +95,27 @@ Type `ROTATE` at the confirmation prompt. The command checks that the database m
 
 This rotation script is for the local academic demo: it writes new secrets to `.env.local` and is not a hosted secret-manager workflow. Never put private exponents in a `NEXT_PUBLIC_*` variable or expose them through the public-key endpoint.
 
+### Support ECC key management
+
+The support ECC key registry follows the same lifecycle pattern as the RSA registry. `support_ecc_key_records` stores each P-256 public point, key version, status, timestamps, and a KEK-encrypted reference to the private-key environment variable. The private scalar itself is never written to Supabase. Row-level security is enabled, and only the server service role can access the registry. `GET /api/support-keys` returns only the active version and public point.
+
+The first configured key is registered as `support-ecc-v1` when the support key registry is first used. New support messages use envelope version 3 and include their ECC key version. Existing version-two messages have no key-version field, so the app resolves them with `SUPPORT_ECC_LEGACY_KEY_VERSION` (default `support-ecc-v1`). Retired keys remain in the server keyring for decryption; do not remove their environment variables while messages still use them.
+
+After applying `supabase/migrations/20270101070000_support_ecc_key_management.sql`, stop app instances/jobs, back up `.env.local`, and rotate with:
+
+```bash
+npm run db:rotate-support-ecc-key
+```
+
+The local demo command writes a new scalar such as `SUPPORT_ECC_V2_PRIVATE_KEY_B64` to ignored `.env.local`, registers the new key as prepared, and calls the database activation function to retire the previous active key and activate the new one. It does not rewrite existing messages. Keep backups of `.env.local`; for hosted environments, add the new versioned secret to the server environment before activation. Restart app instances after rotation. This is academic key-management behavior, not a production secret-manager workflow.
+
 The app keeps Auth.js credentials/JWT sessions; it does not use Supabase Auth or Supabase's session-refresh middleware. All database operations run server-side using the Supabase secret key. User email, name, and image fields are encrypted/decrypted by the custom RSA module. It follows the supplied textbook RSA example and is for the project requirement only; textbook RSA has no secure padding and must not be used to protect real production personal data.
 
 ## Deploy
 
 1. Import the repo in Vercel and configure the Supabase URL, publishable key, and server-only secret.
-2. Set `AUTH_SECRET`, the data RSA key values, all three `RSA_KEK_*` values, `SUPPORT_ECC_PRIVATE_KEY_B64`, and `CRON_SECRET`.
-3. Apply the app-documents, RSA key-management, RSA rotation-lifecycle, sensitive-record-encryption, sensitive-record-mirror-encryption, and sensitive-record-field-columns SQL migrations in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
+2. Set `AUTH_SECRET`, the data RSA key values, all three `RSA_KEK_*` values, the initial and retained `SUPPORT_ECC_*_PRIVATE_KEY_B64` values, and `CRON_SECRET`.
+3. Apply the app-documents, RSA key-management, RSA rotation-lifecycle, sensitive-record-encryption, sensitive-record-mirror-encryption, sensitive-record-field-columns, and support ECC key-management SQL migrations in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
 
 ## Tech
 

@@ -15,6 +15,7 @@
     "db:reset": "node --conditions=react-server --import tsx scripts/db-setup.ts --reset",
     "db:generate-rsa-keys": "tsx scripts/generate-rsa-keys.ts",
     "db:generate-support-key": "tsx scripts/generate-support-key.ts",
+    "db:rotate-support-ecc-key": "node --conditions=react-server --import tsx scripts/rotate-support-ecc-key.ts",
     "db:grant-admin": "node --conditions=react-server --import tsx scripts/grant-admin.ts",
     "db:rotate-rsa-key": "node --conditions=react-server --import tsx scripts/rotate-rsa-keys.ts"
   },
