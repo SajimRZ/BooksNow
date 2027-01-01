@@ -18,9 +18,9 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
 | 3. Password hashing and salting | Implemented | From-scratch SHA-256 (FIPS 180-4) with per-user CSPRNG salt, key stretching (10,000 rounds), and constant-time verification |
 | 5. Two-step authentication | Implemented | Mandatory sign-up QR code setup (local `qrcode`) + from-scratch RFC 6238 TOTP (HMAC-SHA1, universal app compatibility) enforced on every login |
-| 6. Key management | Implemented | Versioned user ciphertext, Supabase key registry, KEK-protected key references, public-key endpoint, and resumable verified rotation with atomic activation |
+| 6. Key management | Implemented | Versioned RSA registry, KEK-protected key references, public-key endpoint, and resumable verified rotation for all sensitive user-linked record payloads |
 | 7. User and post/profile operations | Partial | Book reviews support create/view/edit; review bodies are RSA-encrypted at rest; general posts are not implemented |
-| 8. Encrypted critical data storage | Partial | Selected user fields and book review bodies are encrypted; passwords and other application records are not |
+| 8. Encrypted critical data storage | Partial | Sensitive user-linked values are encrypted separately in their matching mirror columns; public library/catalog/copy records remain plaintext, and password values are stored as salted hashes |
 | 9. Message authentication codes | Partial | From-scratch RFC 2104 HMAC-SHA256 implemented (`src/lib/mac.ts`) and used by TOTP; persisted record integrity tags not yet wired |
 | 10. Exclusive asymmetric encryption | Partial (academic) | Custom textbook RSA exists for selected user fields; no ECC or secure RSA padding |
 | 11. Role-based access control | Implemented | Separate admin, librarian, and member permissions |
@@ -163,18 +163,18 @@ Changed files:
 Status: Implemented
 
 - `scripts/generate-rsa-keys.ts` generates the data RSA pair and, with `--kek`, a separate RSA Key-Encryption-Key.
-- `supabase/migrations/20270101000000_rsa_key_management.sql` and `20270101010000_rsa_rotation_lifecycle.sql` create `rsa_key_records`, enforce a single active key, and provide transactional activation.
+- `supabase/migrations/20270101000000_rsa_key_management.sql`, `20270101010000_rsa_rotation_lifecycle.sql`, `20270101020000_sensitive_record_encryption.sql`, `20270101030000_sensitive_record_mirror_encryption.sql`, and `20270101040000_sensitive_record_field_columns.sql` create `rsa_key_records`, enforce a single active key, provide transactional activation, move protected-record uniqueness indexes to encrypted lookup values, and store sensitive mirror values as per-column ciphertext.
 - `src/lib/key-management.ts` registers keys, encrypts/decrypts key envelopes with the RSA KEK, loads the active and decrypt-only keyring, lists public key metadata, and retires or revokes records.
 - `src/lib/user-encryption.ts` tags encrypted user fields with `rsa-vN:` markers, reads old and new versions during migration, and writes with the active key. Legacy unmarked ciphertext is recognized with the oldest registered key.
 - `src/lib/db/client.ts` ensures an active key exists, loads versioned keys from the registry, and marks existing legacy user values before normal access.
 - `src/app/api/keys/route.ts` exposes only the active public modulus, exponent, algorithm, and key version.
-- `scripts/rotate-rsa-keys.ts` stages a prepared key, migrates users and review bodies in stable batches, skips already-migrated fields on reruns, verifies every encrypted value, and atomically activates the new key. The old key remains retired and available for decryption.
+- `scripts/rotate-rsa-keys.ts` stages a prepared key, migrates all sensitive user-linked record payloads in stable batches, skips already-migrated records on reruns, verifies payloads and lookup values, and atomically activates the new key. The old key remains retired and available for decryption.
 - Data and KEK private exponents are kept in server-side environment variables, not directly in Supabase; Supabase stores only the encrypted private-key secret reference in the key payload.
 - **Operational requirement:** the rotation script is for the local academic demo and writes new secrets to ignored `.env.local`. Stop all app instances and background jobs, retain backups and all retired-key secrets, and restart app instances after activation. Hosted secret-manager rotation is not implemented.
 - **Automatic one-command rotation:** after the one-time SQL migration setup, stop app instances/jobs, back up `.env.local` and the database, then run `npm run db:rotate-rsa-key` and type `ROTATE`. The command performs the rotation steps in order:
-  1. Checks that the key registry, user-document table, and activation function are present before changing data.
+  1. Checks that the key registry, document table, sensitive-record encryption schema, and activation function are present before changing data.
   2. Reuses an existing prepared key when resuming; otherwise generates the next RSA pair, saves its secrets in ignored `.env.local`, and registers it as prepared in Supabase.
-  3. Reads user and review documents in stable batches, decrypts encrypted values with their existing key versions, and re-encrypts them with the prepared key. Revision checks prevent overwriting a record that changed concurrently; values already on the target version are skipped.
+  3. Reads protected user, membership, loan, hold, fine, notification, review, and activity records in stable batches, decrypts payloads with their existing key versions, and re-encrypts them with the prepared key. Revision checks prevent overwriting a record that changed concurrently; records already on the target version are skipped.
   4. Decrypts every migrated value with the target key to verify it, then calls the Supabase activation function to make the new key active and retire the previous one.
   5. If interrupted before activation, rerun the same command: it resumes with the prepared key and skips completed fields. Keep retired private-key secrets so any remaining old-version ciphertext stays decryptable. Restart app instances after successful activation.
 - The command is local-demo-only; it does not apply the one-time SQL migrations or manage hosted secret stores. A prepared maintenance window can use `npm run db:rotate-rsa-key -- --yes` to skip the interactive confirmation.
@@ -194,8 +194,8 @@ Status: Partial
 
 - Book reviews support create, view, edit, and delete operations.
 - The review implementation is in `src/app/(app)/books/[id]/review-form.tsx` and `src/lib/actions/misc.ts`.
-- Review body text is encrypted with the active versioned RSA key before it is stored and decrypted server-side for review reads, so other readers see normal text rather than ciphertext. Existing plaintext review bodies are encrypted during database initialization.
-- Review ratings, book/user IDs, and timestamps remain queryable metadata; only the review body is encrypted. No SQL schema migration is needed because the document shape is unchanged.
+- The complete review document is encrypted with the active versioned RSA key before it is stored and decrypted server-side for review reads, so other readers see the normal review rather than ciphertext. Existing review records are encrypted during database initialization.
+- Random row IDs and RSA-encrypted lookup values support required uniqueness constraints. Review ratings and book/user associations are no longer plaintext in Supabase.
 - RSA key rotation migrates and verifies review bodies along with user fields.
 - The profile form is in `src/app/(app)/settings/profile-form.tsx`; `src/lib/actions/profile.ts` validates updates, enforces account ownership, and prevents duplicate email addresses.
 - Profile reads use the decrypted user returned by the database adapter; profile updates pass through that adapter, which encrypts email, name, and image before storing them.
@@ -205,7 +205,9 @@ Status: Partial
 
 Status: Partial
 
-User information and application records are stored in Supabase Postgres in application fields. User email, name, image, and book review body text are encrypted at rest, but passwords and other application records are not application-level encrypted. This does not satisfy the requirement to protect all critical data.
+Sensitive user-linked application records are RSA-encrypted at rest as complete JSON payloads in `app_documents`: user documents, memberships, loans, holds, fines, notifications, reviews, and activity. The server decrypts them at the database boundary before application logic uses them. The normalized Supabase mirrors retain the matching named columns, but each non-null value is a separate versioned RSA ciphertext; the random row ID remains visible. The trigger refuses protected writes without a complete per-field ciphertext projection. Startup backfills older envelopes, and key rotation re-encrypts and verifies both record payloads and every field projection.
+
+The approved scope leaves library configuration, public book-catalog records, and copy inventory outside application-level encryption. Passwords are never stored as plaintext; password hashes remain salted hashes inside the encrypted user document. RSA public-key metadata remains public, private exponents remain server-only environment secrets, and the key envelope is already KEK-protected. Consequently Feature 8 remains partial under a strict interpretation that also treats public catalog/inventory data as critical. The project's custom textbook RSA is academic-only and is not production-secure.
 
 Relevant files:
 

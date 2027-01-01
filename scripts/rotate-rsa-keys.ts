@@ -3,14 +3,15 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { createServerSupabaseClient } from "../src/lib/supabase/server";
 import {
-  decryptVersionedText,
-  decryptVersionedUserValue,
   generateRsaKeyPair,
-  getRsaCiphertextKeyVersion,
-  reencryptUserFieldsForKey,
   type RsaKeyPair,
 } from "../src/lib/user-encryption";
-import { reencryptReviewBodyForKey } from "../src/lib/review-encryption";
+import {
+  reencryptSensitiveDocumentForKey,
+  RSA_PROTECTED_COLLECTIONS,
+  verifySensitiveDocumentVersion,
+  type RsaProtectedDocument,
+} from "../src/lib/sensitive-record-encryption";
 import {
   activateRsaKeyVersion,
   getActiveRsaKeyRecord,
@@ -22,7 +23,6 @@ import {
 
 config({ path: ".env.local" });
 
-const USER_FIELDS = ["email", "name", "image", "totpSecret"] as const;
 const PAGE_SIZE = 100;
 
 function envKeyName(version: string, suffix: string): string {
@@ -143,141 +143,76 @@ async function prepareTargetKey(
   return { version: targetVersion, pair };
 }
 
-async function migrateUsers(
+async function migrateSensitiveDocuments(
   supabase: ReturnType<typeof createServerSupabaseClient>,
   keyring: Awaited<ReturnType<typeof loadRsaKeyring>>,
   targetVersion: string,
-  targetPair: RsaKeyPair,
-): Promise<number> {
-  let migrated = 0;
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("app_documents")
-      .select("id,document,revision")
-      .eq("collection", "users")
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (error) throw new Error(`Could not read users for RSA rotation: ${error.message}`);
-    const page = data ?? [];
-    for (const row of page) {
-      const document = row.document as Record<string, unknown> & { _id: string };
-      const updates = reencryptUserFieldsForKey(document, keyring, targetVersion);
-      if (!Object.keys(updates).length) continue;
-      const updatedDocument = { ...document, ...updates };
-      const { data: updated, error: updateError } = await supabase
-        .from("app_documents")
-        .update({ document: updatedDocument, revision: Number(row.revision) + 1 })
-        .eq("collection", "users")
-        .eq("id", row.id)
-        .eq("revision", row.revision)
-        .select("id")
-        .maybeSingle();
-      if (updateError) {
-        throw new Error(`Could not update user ${document._id} during RSA rotation: ${updateError.message}`);
-      }
-      if (!updated) {
-        throw new Error(`User ${document._id} changed during RSA rotation; rerun after resolving the conflict.`);
-      }
-      migrated++;
-    }
-    if (page.length < PAGE_SIZE) break;
-  }
+): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  const targetKeyring = { ...keyring, activeVersion: targetVersion };
 
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("app_documents")
-      .select("id,document")
-      .eq("collection", "users")
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (error) throw new Error(`Could not verify users after RSA rotation: ${error.message}`);
-    const page = data ?? [];
-    for (const row of page) {
-      const document = row.document as Record<string, unknown> & { _id: string };
-      for (const field of USER_FIELDS) {
-        const value = document[field];
-        if (typeof value !== "string") continue;
-        if (getRsaCiphertextKeyVersion(value) !== targetVersion) {
-          throw new Error(`RSA rotation verification found an unmigrated ${field} on user ${document._id}.`);
+  for (const collection of RSA_PROTECTED_COLLECTIONS) {
+    let migrated = 0;
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from("app_documents")
+        .select("id,document,revision")
+        .eq("collection", collection)
+        .order("id", { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (error) throw new Error(`Could not read ${collection} for RSA rotation: ${error.message}`);
+      const page = data ?? [];
+      for (const row of page) {
+        const document = row.document as RsaProtectedDocument;
+        const updatedDocument = reencryptSensitiveDocumentForKey(
+          collection,
+          document,
+          keyring,
+          targetVersion,
+        );
+        if (!updatedDocument) continue;
+
+        const { data: updated, error: updateError } = await supabase
+          .from("app_documents")
+          .update({ document: updatedDocument, revision: Number(row.revision) + 1 })
+          .eq("collection", collection)
+          .eq("id", row.id)
+          .eq("revision", row.revision)
+          .select("id")
+          .maybeSingle();
+        if (updateError) {
+          throw new Error(`Could not update ${collection} record ${row.id} during RSA rotation: ${updateError.message}`);
         }
-        decryptVersionedUserValue(value, {
-          activeVersion: targetVersion,
-          legacyVersion: keyring.legacyVersion,
-          keys: new Map([[targetVersion, targetPair]]),
-        });
+        if (!updated) {
+          throw new Error(`${collection} record ${row.id} changed during RSA rotation; rerun after resolving the conflict.`);
+        }
+        migrated++;
       }
+      if (page.length < PAGE_SIZE) break;
     }
-    if (page.length < PAGE_SIZE) break;
-  }
-  return migrated;
-}
 
-async function migrateReviewBodies(
-  supabase: ReturnType<typeof createServerSupabaseClient>,
-  keyring: Awaited<ReturnType<typeof loadRsaKeyring>>,
-  targetVersion: string,
-  targetPair: RsaKeyPair,
-): Promise<number> {
-  let migrated = 0;
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("app_documents")
-      .select("id,document,revision")
-      .eq("collection", "reviews")
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (error) throw new Error(`Could not read reviews for RSA rotation: ${error.message}`);
-    const page = data ?? [];
-    for (const row of page) {
-      const document = row.document as Record<string, unknown> & { _id: string };
-      if (typeof document.body !== "string") continue;
-      const body = reencryptReviewBodyForKey(document.body, keyring, targetVersion);
-      if (body === null) continue;
-      const updatedDocument = { ...document, body };
-      const { data: updated, error: updateError } = await supabase
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const { data, error } = await supabase
         .from("app_documents")
-        .update({ document: updatedDocument, revision: Number(row.revision) + 1 })
-        .eq("collection", "reviews")
-        .eq("id", row.id)
-        .eq("revision", row.revision)
-        .select("id")
-        .maybeSingle();
-      if (updateError) {
-        throw new Error(`Could not update review ${document._id} during RSA rotation: ${updateError.message}`);
+        .select("id,document")
+        .eq("collection", collection)
+        .order("id", { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (error) throw new Error(`Could not verify ${collection} after RSA rotation: ${error.message}`);
+      const page = data ?? [];
+      for (const row of page) {
+        verifySensitiveDocumentVersion(
+          collection,
+          row.document as RsaProtectedDocument,
+          targetKeyring,
+          targetVersion,
+        );
       }
-      if (!updated) {
-        throw new Error(`Review ${document._id} changed during RSA rotation; rerun after resolving the conflict.`);
-      }
-      migrated++;
+      if (page.length < PAGE_SIZE) break;
     }
-    if (page.length < PAGE_SIZE) break;
+    counts[collection] = migrated;
   }
-
-  const targetKeyring = {
-    activeVersion: targetVersion,
-    legacyVersion: keyring.legacyVersion,
-    keys: new Map([[targetVersion, targetPair]]),
-  };
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("app_documents")
-      .select("id,document")
-      .eq("collection", "reviews")
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (error) throw new Error(`Could not verify reviews after RSA rotation: ${error.message}`);
-    const page = data ?? [];
-    for (const row of page) {
-      const document = row.document as Record<string, unknown> & { _id: string };
-      if (typeof document.body !== "string") continue;
-      if (getRsaCiphertextKeyVersion(document.body) !== targetVersion) {
-        throw new Error(`RSA rotation verification found an unmigrated review body on ${document._id}.`);
-      }
-      decryptVersionedText(document.body, targetKeyring);
-    }
-    if (page.length < PAGE_SIZE) break;
-  }
-  return migrated;
+  return counts;
 }
 
 async function assertRotationMigrationsApplied(
@@ -300,6 +235,20 @@ async function assertRotationMigrationsApplied(
     .limit(1);
   if (documentsError) {
     throw new Error(`User document storage is unavailable: ${documentsError.message}`);
+  }
+
+  const { data: encryptionSchema, error: encryptionSchemaError } = await supabase
+    .from("rsa_document_encryption_schema")
+    .select("version")
+    .eq("version", 3)
+    .maybeSingle();
+  if (encryptionSchemaError) {
+    throw new Error(`Sensitive record encryption schema lookup failed: ${encryptionSchemaError.message}`);
+  }
+  if (!encryptionSchema) {
+    throw new Error(
+      "Sensitive record encryption migrations are missing. Apply supabase/migrations/20270101020000_sensitive_record_encryption.sql, supabase/migrations/20270101030000_sensitive_record_mirror_encryption.sql, and supabase/migrations/20270101040000_sensitive_record_field_columns.sql first.",
+    );
   }
 
   const { error: activationError } = await supabase.rpc("activate_rsa_key_version", {
@@ -346,7 +295,7 @@ async function main() {
   const active = await getActiveRsaKeyRecord(supabase);
   if (!active) throw new Error("No active RSA key is registered.");
   const publicRecords = await listPublicRsaKeyRecords(supabase);
-  const { version: targetVersion, pair: targetPair } = await prepareTargetKey(supabase, publicRecords);
+  const { version: targetVersion } = await prepareTargetKey(supabase, publicRecords);
 
   if (active.keyVersion === targetVersion) {
     console.log(`${targetVersion} is already active; no rotation is needed.`);
@@ -354,13 +303,14 @@ async function main() {
   }
 
   const keyring = await loadRsaKeyring(supabase);
-  const migratedUserCount = await migrateUsers(supabase, keyring, targetVersion, targetPair);
-  const migratedReviewCount = await migrateReviewBodies(supabase, keyring, targetVersion, targetPair);
+  const migratedCounts = await migrateSensitiveDocuments(supabase, keyring, targetVersion);
   await activateRsaKeyVersion(supabase, targetVersion);
 
-  console.log(
-    `RSA rotation to ${targetVersion} completed and verified (${migratedUserCount} user records and ${migratedReviewCount} review records updated).`,
-  );
+  const migratedCount = Object.values(migratedCounts).reduce((total, count) => total + count, 0);
+  const migratedSummary = Object.entries(migratedCounts)
+    .map(([collection, count]) => `${count} ${collection}`)
+    .join(", ");
+  console.log(`RSA rotation to ${targetVersion} completed and verified (${migratedCount} records: ${migratedSummary}).`);
   console.log("Restart the application so instances load the new active key and keep retired key secrets for decryption.");
   process.exit(0);
 }
