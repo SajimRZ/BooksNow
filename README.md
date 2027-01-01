@@ -6,13 +6,7 @@ A small but complete library system: manage books and their physical copies, che
 
 ## Try it
 
-Pick a demo account on the login page (one click, no password). The data resets every night at 04:00 UTC, so feel free to change things.
-
-| Account | Role | Try this |
-| --- | --- | --- |
-| Jordan | Member | Borrow, return and renew books, join a waitlist, check the 🔔 notifications, message a librarian privately |
-| Sam | Librarian | Check books in at the desk by barcode (e.g. `CEN-00021`), lend a specific copy, record fine payments, answer support issues |
-| Alex | Admin | Everything above, plus roles, each library's rules, opening a new library and resetting the demo |
+Sign up with email addresses you control. Every new account starts as a member and must enroll in TOTP before accessing the app. To demonstrate staff roles, bootstrap the first admin as described below, then use the Members page to assign librarian access. The seeded sample profiles are not login accounts.
 
 ## How it meets the brief
 
@@ -59,6 +53,12 @@ In PowerShell, use `npm.cmd` instead of `npm` if the execution policy blocks `np
 | `npm run lint` / `npm run typecheck` | Static checks |
 | `npm run build && npm start` | Production build |
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
+| `npm run db:grant-admin -- --email <email> --library <slug>` | Promote an existing member to admin after explicit confirmation |
+| `npm run db:grant-admin -- --email <email> --all-libraries` | Grant admin access across every current library after explicit confirmation |
+
+### First admin access
+
+First sign up with an email address you control and complete TOTP enrollment. Then run `npm run db:grant-admin -- --email you@example.com --library central` and type `GRANT ADMIN` at the confirmation prompt. To grant access in every current library, use `--all-libraries`; it creates an admin membership for this account in any library it has not joined yet. The command does not create an account, set a password, or bypass two-factor authentication. Sign in with the password you chose during sign-up and your authenticator code. Use the Admin Members page to assign librarian access to other registered accounts. Do not edit encrypted memberships directly in Supabase SQL.
 
 Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, the data-key `RSA_*` variables, and the server-only `RSA_KEK_*` variables from `.env.example`. The publishable key is public; the Supabase secret, all RSA private exponents, and the KEK private exponent must never be exposed in client code. Back up private keys securely: losing a key makes data encrypted with it unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
 

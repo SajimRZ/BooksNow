@@ -90,7 +90,7 @@ async function createDb(): Promise<DB> {
 }
 
 // Bump when the DB shape changes so hot reload cannot reuse an older global instance.
-const DB_CACHE_VERSION = 2;
+const DB_CACHE_VERSION = 3;
 const globalForDb = globalThis as unknown as {
   __libraryDb?: Promise<DB>;
   __libraryDbCacheVersion?: number;
