@@ -1,6 +1,6 @@
 # BooksNow Feature Status
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 This document tracks implementation of the requirements in `.txt`. Update it whenever a feature is implemented or changed.
 
@@ -18,7 +18,7 @@ This document tracks implementation of the requirements in `.txt`. Update it whe
 | 2. Registration data encryption | Partial (academic) | Custom textbook RSA encrypts email, name, and image; other registration data is not covered |
 | 3. Password hashing and salting | Implemented | From-scratch SHA-256 (FIPS 180-4) with per-user CSPRNG salt, key stretching (10,000 rounds), and constant-time verification |
 | 5. Two-step authentication | Implemented | Mandatory sign-up QR code setup (local `qrcode`) + from-scratch RFC 6238 TOTP (HMAC-SHA1, universal app compatibility) enforced on every login |
-| 6. Key management | Partial | Local key generation and environment-based storage exist; distribution and rotation do not |
+| 6. Key management | Implemented | Versioned user ciphertext, Supabase key registry, KEK-protected key references, public-key endpoint, and resumable verified rotation with atomic activation |
 | 7. User and post/profile operations | Partial | Reviews support create/view/update; users can edit their name, email, and profile image |
 | 8. Encrypted critical data storage | Partial | Selected user fields are encrypted; passwords and other application records are not |
 | 9. Message authentication codes | Partial | From-scratch RFC 2104 HMAC-SHA256 implemented (`src/lib/mac.ts`) and used by TOTP; persisted record integrity tags not yet wired |
@@ -160,15 +160,33 @@ Changed files:
 
 ### 6. Key management
 
-Status: Missing
+Status: Implemented
 
-`scripts/generate-rsa-keys.ts` generates keys, and environment variables keep the private exponent out of the database and source control. Key distribution, rotation, revocation, and a managed key lifecycle are absent.
+- `scripts/generate-rsa-keys.ts` generates the data RSA pair and, with `--kek`, a separate RSA Key-Encryption-Key.
+- `supabase/migrations/20270101000000_rsa_key_management.sql` and `20270101010000_rsa_rotation_lifecycle.sql` create `rsa_key_records`, enforce a single active key, and provide transactional activation.
+- `src/lib/key-management.ts` registers keys, encrypts/decrypts key envelopes with the RSA KEK, loads the active and decrypt-only keyring, lists public key metadata, and retires or revokes records.
+- `src/lib/user-encryption.ts` tags encrypted user fields with `rsa-vN:` markers, reads old and new versions during migration, and writes with the active key. Legacy unmarked ciphertext is recognized with the oldest registered key.
+- `src/lib/db/client.ts` ensures an active key exists, loads versioned keys from the registry, and marks existing legacy user values before normal access.
+- `src/app/api/keys/route.ts` exposes only the active public modulus, exponent, algorithm, and key version.
+- `scripts/rotate-rsa-keys.ts` stages a prepared key, migrates users in stable batches, skips already-migrated fields on reruns, verifies every encrypted user field, and atomically activates the new key. The old key remains retired and available for decryption.
+- Data and KEK private exponents are kept in server-side environment variables, not directly in Supabase; Supabase stores only the encrypted private-key secret reference in the key payload.
+- **Operational requirement:** the rotation script is for the local academic demo and writes new secrets to ignored `.env.local`. Stop all app instances and background jobs, retain backups and all retired-key secrets, and restart app instances after activation. Hosted secret-manager rotation is not implemented.
+- **Automatic one-command rotation:** after the one-time SQL migration setup, stop app instances/jobs, back up `.env.local` and the database, then run `npm run db:rotate-rsa-key` and type `ROTATE`. The command performs the rotation steps in order:
+  1. Checks that the key registry, user-document table, and activation function are present before changing data.
+  2. Reuses an existing prepared key when resuming; otherwise generates the next RSA pair, saves its secrets in ignored `.env.local`, and registers it as prepared in Supabase.
+  3. Reads user documents in stable batches, decrypts encrypted fields with their existing key versions, and re-encrypts them with the prepared key. Revision checks prevent overwriting a record that changed concurrently; fields already on the target version are skipped.
+  4. Decrypts every migrated field with the target key to verify it, then calls the Supabase activation function to make the new key active and retire the previous one.
+  5. If interrupted before activation, rerun the same command: it resumes with the prepared key and skips completed fields. Keep retired private-key secrets so any remaining old-version ciphertext stays decryptable. Restart app instances after successful activation.
+- The command is local-demo-only; it does not apply the one-time SQL migrations or manage hosted secret stores. A prepared maintenance window can use `npm run db:rotate-rsa-key -- --yes` to skip the interactive confirmation.
+- **Security limitation:** this project’s custom textbook RSA has no secure padding and must not protect real production personal data.
 
-Relevant files:
+Local setup commands:
 
-- `scripts/generate-rsa-keys.ts`
-- `.env.example`
-- `src/lib/user-encryption.ts`
+```bash
+npm run db:generate-rsa-keys -- --kek
+npm run db:generate-rsa-keys
+npm run db:rotate-rsa-key
+```
 
 ### 7. Create, view, and edit posts and profiles
 

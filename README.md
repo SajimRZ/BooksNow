@@ -28,7 +28,7 @@ The implementation checklist is maintained in [Feature Status](docs/FEATURE_STAT
 - **Supabase database** with server-only database access, plus a daily job for reminders and the demo reset.
 - **Authentication with roles:** admin, librarian and member, set per library and checked on the server for every action, not just hidden in the UI.
 - **AI features** (free, no API key): an "Ask the Librarian" chat that only recommends books the library has, natural-language "smart search", personal picks, and auto-written book descriptions. Each has a non-AI fallback.
-- **Extras:** several libraries with their own rules, fines, notifications, reports with CSV exports, an activity log, a public catalogue, four languages, dark mode and a mobile layout.
+- **Extras:** several libraries with their own rules, fines, notifications, reports with CSV exports, an activity log, a public catalogue, four languages, system-aware dark mode with a persisted preference, and a mobile layout.
 
 ## Run it locally
 
@@ -39,6 +39,7 @@ npm install
 npm run db:generate-rsa-keys
 # Add the generated RSA_* values to your local environment and protect RSA_PRIVATE_EXPONENT.
 # Apply supabase/migrations/20261231010000_app_documents.sql in the Supabase SQL Editor.
+# Also apply both rsa_key_management and rsa_rotation_lifecycle migrations.
 npm run db:setup
 npm run dev
 ```
@@ -52,15 +53,38 @@ Open http://localhost:3000 and pick a demo account. This cutover starts with a f
 | `npm run build && npm start` | Production build |
 | `npm run db:reset` | Wipe and reload the sample data (stop the dev server first) |
 
-Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, and the three `RSA_*` variables from `.env.example`. The publishable key is public; the Supabase secret and `RSA_PRIVATE_EXPONENT` must never be exposed in client code. Back up `RSA_PRIVATE_EXPONENT` securely: losing it makes encrypted user fields unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
+Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, the data-key `RSA_*` variables, and the server-only `RSA_KEK_*` variables from `.env.example`. The publishable key is public; the Supabase secret, all RSA private exponents, and the KEK private exponent must never be exposed in client code. Back up private keys securely: losing a key makes data encrypted with it unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
+
+### RSA key management
+
+Apply `supabase/migrations/20270101000000_rsa_key_management.sql` and `supabase/migrations/20270101010000_rsa_rotation_lifecycle.sql`, then generate and configure both RSA key pairs:
+
+```bash
+npm run db:generate-rsa-keys -- --kek
+npm run db:generate-rsa-keys
+```
+
+The KEK private exponent (`RSA_KEK_PRIVATE_EXPONENT`) is server-only and should be backed up separately. It decrypts the encrypted payload in the `rsa_key_records` table. The payload contains the RSA key public values and the environment-variable name that holds the private exponent.
+
+User ciphertexts include their RSA key version, so the server can decrypt values using retired keys while a migration is in progress. The server loads active/decryption keys from the Supabase registry and resolves private exponents from server-only environment variables. `GET /api/keys` returns only the active public modulus, exponent, and key version; private values are never sent to clients.
+
+The RSA SQL migrations are a one-time database setup prerequisite. For each local demo rotation, stop every app instance and background job, back up `.env.local` and the database, then run this single command:
+
+```bash
+npm run db:rotate-rsa-key
+```
+
+Type `ROTATE` at the confirmation prompt. The command checks that the database migrations are present, stages a new key and its private exponent in ignored `.env.local`, migrates user fields in stable batches, verifies that each value decrypts with the new key, and switches the active key transactionally. If interrupted before activation, rerun the same command; already-migrated fields are skipped. A completed activation needs no rerun. The previous key remains retired and is needed to read any data still carrying its version. Keep all retired private-key secrets and KEK backups until you have independently verified the migration and backups. Restart app instances after activation. For a prepared maintenance window in a non-interactive terminal, `--yes` skips the confirmation prompt.
+
+This rotation script is for the local academic demo: it writes new secrets to `.env.local` and is not a hosted secret-manager workflow. Never put private exponents in a `NEXT_PUBLIC_*` variable or expose them through the public-key endpoint.
 
 The app keeps Auth.js credentials/JWT sessions; it does not use Supabase Auth or Supabase's session-refresh middleware. All database operations run server-side using the Supabase secret key. User email, name, and image fields are encrypted/decrypted by the custom RSA module. It follows the supplied textbook RSA example and is for the project requirement only; textbook RSA has no secure padding and must not be used to protect real production personal data.
 
 ## Deploy
 
 1. Import the repo in Vercel and configure the Supabase URL, publishable key, and server-only secret.
-2. Set `AUTH_SECRET`, `RSA_PUBLIC_MODULUS`, `RSA_PUBLIC_EXPONENT`, `RSA_PRIVATE_EXPONENT`, and `CRON_SECRET`.
-3. Apply the SQL migration in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
+2. Set `AUTH_SECRET`, the data RSA key values, all three `RSA_KEK_*` values, and `CRON_SECRET`.
+3. Apply the app-documents, RSA key-management, and RSA rotation-lifecycle SQL migrations in the Supabase SQL Editor, then deploy. The app seeds sample data if the database is empty; MongoDB records are not migrated.
 
 ## Tech
 

@@ -5,6 +5,8 @@ import type { StoredDoc } from "./schema";
 import { encryptExistingUserFields, protectUserCollection } from "@/lib/user-encryption";
 import { hashExistingPasswords } from "@/lib/password-hash";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { ensureActiveRsaKeyRecord, loadRsaKeyring } from "@/lib/key-management";
+import type { UserEncryptionKeyring } from "@/lib/user-encryption";
 import {
   createDocumentCollections,
   createMemoryStore,
@@ -31,12 +33,17 @@ export function newId(): string {
   return randomUUID();
 }
 
-function wrapStore(store: ReturnType<typeof createMemoryStore>, client: DatabaseClient, protectUserFields: boolean): DB {
+function wrapStore(
+  store: ReturnType<typeof createMemoryStore>,
+  client: DatabaseClient,
+  protectUserFields: boolean,
+  keyring?: UserEncryptionKeyring,
+): DB {
   const users = new DocumentCollection<StoredDoc<User>>("users", store);
   return {
     client,
     libraries: new DocumentCollection("libraries", store),
-    users: protectUserFields ? protectUserCollection(users) : users,
+    users: protectUserFields ? protectUserCollection(users, keyring) : users,
     memberships: new DocumentCollection("memberships", store),
     books: new DocumentCollection("books", store),
     copies: new DocumentCollection("copies", store),
@@ -55,11 +62,13 @@ export function createMemoryDb(): DB {
 
 async function createDb(): Promise<DB> {
   const supabase = createServerSupabaseClient();
+  await ensureActiveRsaKeyRecord(supabase);
+  const keyring = await loadRsaKeyring(supabase);
   const { store } = createDocumentCollections(supabase);
   const rawUsers = new DocumentCollection<StoredDoc<User>>("users", store);
-  await encryptExistingUserFields(rawUsers);
+  await encryptExistingUserFields(rawUsers, keyring);
   await hashExistingPasswords(rawUsers);
-  const db = wrapStore(store, supabase, true);
+  const db = wrapStore(store, supabase, true, keyring);
 
   const { seedIfEmpty } = await import("./seed");
   await seedIfEmpty(db);
