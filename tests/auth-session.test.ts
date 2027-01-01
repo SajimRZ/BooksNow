@@ -16,8 +16,9 @@ describe("JWT session timeout", () => {
     }
   });
 
-  it("uses a 30-day default", () => {
+  it("uses a 24-hour default", () => {
     delete process.env.DEBUG_SESSION_TIMEOUT_SECONDS;
+    expect(DEFAULT_SESSION_TIMEOUT_SECONDS).toBe(86_400);
     expect(getSessionTimeoutSeconds()).toBe(DEFAULT_SESSION_TIMEOUT_SECONDS);
   });
 
