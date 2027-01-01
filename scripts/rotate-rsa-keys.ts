@@ -3,12 +3,14 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { createServerSupabaseClient } from "../src/lib/supabase/server";
 import {
+  decryptVersionedText,
   decryptVersionedUserValue,
   generateRsaKeyPair,
   getRsaCiphertextKeyVersion,
   reencryptUserFieldsForKey,
   type RsaKeyPair,
 } from "../src/lib/user-encryption";
+import { reencryptReviewBodyForKey } from "../src/lib/review-encryption";
 import {
   activateRsaKeyVersion,
   getActiveRsaKeyRecord,
@@ -210,6 +212,74 @@ async function migrateUsers(
   return migrated;
 }
 
+async function migrateReviewBodies(
+  supabase: ReturnType<typeof createServerSupabaseClient>,
+  keyring: Awaited<ReturnType<typeof loadRsaKeyring>>,
+  targetVersion: string,
+  targetPair: RsaKeyPair,
+): Promise<number> {
+  let migrated = 0;
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("app_documents")
+      .select("id,document,revision")
+      .eq("collection", "reviews")
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) throw new Error(`Could not read reviews for RSA rotation: ${error.message}`);
+    const page = data ?? [];
+    for (const row of page) {
+      const document = row.document as Record<string, unknown> & { _id: string };
+      if (typeof document.body !== "string") continue;
+      const body = reencryptReviewBodyForKey(document.body, keyring, targetVersion);
+      if (body === null) continue;
+      const updatedDocument = { ...document, body };
+      const { data: updated, error: updateError } = await supabase
+        .from("app_documents")
+        .update({ document: updatedDocument, revision: Number(row.revision) + 1 })
+        .eq("collection", "reviews")
+        .eq("id", row.id)
+        .eq("revision", row.revision)
+        .select("id")
+        .maybeSingle();
+      if (updateError) {
+        throw new Error(`Could not update review ${document._id} during RSA rotation: ${updateError.message}`);
+      }
+      if (!updated) {
+        throw new Error(`Review ${document._id} changed during RSA rotation; rerun after resolving the conflict.`);
+      }
+      migrated++;
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+
+  const targetKeyring = {
+    activeVersion: targetVersion,
+    legacyVersion: keyring.legacyVersion,
+    keys: new Map([[targetVersion, targetPair]]),
+  };
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("app_documents")
+      .select("id,document")
+      .eq("collection", "reviews")
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) throw new Error(`Could not verify reviews after RSA rotation: ${error.message}`);
+    const page = data ?? [];
+    for (const row of page) {
+      const document = row.document as Record<string, unknown> & { _id: string };
+      if (typeof document.body !== "string") continue;
+      if (getRsaCiphertextKeyVersion(document.body) !== targetVersion) {
+        throw new Error(`RSA rotation verification found an unmigrated review body on ${document._id}.`);
+      }
+      decryptVersionedText(document.body, targetKeyring);
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+  return migrated;
+}
+
 async function assertRotationMigrationsApplied(
   supabase: ReturnType<typeof createServerSupabaseClient>,
 ): Promise<void> {
@@ -284,10 +354,13 @@ async function main() {
   }
 
   const keyring = await loadRsaKeyring(supabase);
-  const migratedCount = await migrateUsers(supabase, keyring, targetVersion, targetPair);
+  const migratedUserCount = await migrateUsers(supabase, keyring, targetVersion, targetPair);
+  const migratedReviewCount = await migrateReviewBodies(supabase, keyring, targetVersion, targetPair);
   await activateRsaKeyVersion(supabase, targetVersion);
 
-  console.log(`RSA rotation to ${targetVersion} completed and verified (${migratedCount} user records updated).`);
+  console.log(
+    `RSA rotation to ${targetVersion} completed and verified (${migratedUserCount} user records and ${migratedReviewCount} review records updated).`,
+  );
   console.log("Restart the application so instances load the new active key and keep retired key secrets for decryption.");
   process.exit(0);
 }

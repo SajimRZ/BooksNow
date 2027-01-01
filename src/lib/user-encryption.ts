@@ -102,16 +102,42 @@ function environmentKeyring(): UserEncryptionKeyring {
   };
 }
 
+function decryptMarkedValue(versioned: VersionedCiphertext, keyring: UserEncryptionKeyring): string {
+  const key = keyring.keys.get(versioned.version);
+  if (!key) throw new Error(`RSA decryption key is unavailable for ${versioned.version}.`);
+  if (!isRsaCiphertext(versioned.ciphertext, key)) {
+    throw new Error(`Stored RSA ciphertext is malformed for ${versioned.version}.`);
+  }
+  return decryptRsaText(versioned.ciphertext, key);
+}
+
+export function encryptVersionedText(value: string, keyring: UserEncryptionKeyring): string {
+  const activeKey = keyring.keys.get(keyring.activeVersion);
+  if (!activeKey) throw new Error(`Active RSA encryption key is unavailable for ${keyring.activeVersion}.`);
+  return markCiphertext(keyring.activeVersion, encryptRsaText(value, activeKey));
+}
+
+export function decryptVersionedText(value: string, keyring: UserEncryptionKeyring): string {
+  const versioned = parseVersionedCiphertext(value);
+  return versioned ? decryptMarkedValue(versioned, keyring) : value;
+}
+
+export function reencryptVersionedTextForKey(
+  value: string,
+  keyring: UserEncryptionKeyring,
+  targetVersion: string,
+): string | null {
+  const current = parseVersionedCiphertext(value);
+  if (current?.version === targetVersion) return null;
+  const targetKey = keyring.keys.get(targetVersion);
+  if (!targetKey) throw new Error(`RSA encryption key is unavailable for ${targetVersion}.`);
+  const plaintext = decryptVersionedText(value, keyring);
+  return markCiphertext(targetVersion, encryptRsaText(plaintext, targetKey));
+}
+
 export function decryptVersionedUserValue(value: string, keyring: UserEncryptionKeyring): string {
   const versioned = parseVersionedCiphertext(value);
-  if (versioned) {
-    const key = keyring.keys.get(versioned.version);
-    if (!key) throw new Error(`RSA decryption key is unavailable for ${versioned.version}.`);
-    if (!isRsaCiphertext(versioned.ciphertext, key)) {
-      throw new Error(`Stored RSA ciphertext is malformed for ${versioned.version}.`);
-    }
-    return decryptRsaText(versioned.ciphertext, key);
-  }
+  if (versioned) return decryptMarkedValue(versioned, keyring);
 
   const legacyKey = keyring.keys.get(keyring.legacyVersion);
   if (!legacyKey) {
@@ -122,9 +148,7 @@ export function decryptVersionedUserValue(value: string, keyring: UserEncryption
 
 function encryptUserValue(value: string, keyring: UserEncryptionKeyring): string {
   const plaintext = decryptVersionedUserValue(value, keyring);
-  const activeKey = keyring.keys.get(keyring.activeVersion);
-  if (!activeKey) throw new Error(`Active RSA encryption key is unavailable for ${keyring.activeVersion}.`);
-  return markCiphertext(keyring.activeVersion, encryptRsaText(plaintext, activeKey));
+  return encryptVersionedText(plaintext, keyring);
 }
 
 function ciphertextAlternatives(value: string, keyring: UserEncryptionKeyring): string[] {
