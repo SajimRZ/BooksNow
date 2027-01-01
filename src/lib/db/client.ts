@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Activity, Book, Copy, Fine, Hold, Library, Loan, Membership, Notification, Review, User } from "./schema";
 import type { StoredDoc } from "./schema";
 import { encryptExistingUserFields, protectUserCollection } from "@/lib/user-encryption";
+import { encryptExistingReviewBodies, protectReviewCollection } from "@/lib/review-encryption";
 import { hashExistingPasswords } from "@/lib/password-hash";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { ensureActiveRsaKeyRecord, loadRsaKeyring } from "@/lib/key-management";
@@ -40,6 +41,7 @@ function wrapStore(
   keyring?: UserEncryptionKeyring,
 ): DB {
   const users = new DocumentCollection<StoredDoc<User>>("users", store);
+  const reviews = new DocumentCollection<StoredDoc<Review>>("reviews", store);
   return {
     client,
     libraries: new DocumentCollection("libraries", store),
@@ -51,7 +53,7 @@ function wrapStore(
     holds: new DocumentCollection("holds", store),
     fines: new DocumentCollection("fines", store),
     notifications: new DocumentCollection("notifications", store),
-    reviews: new DocumentCollection("reviews", store),
+    reviews: keyring ? protectReviewCollection(reviews, keyring) : reviews,
     activity: new DocumentCollection("activity", store),
   };
 }
@@ -66,7 +68,9 @@ async function createDb(): Promise<DB> {
   const keyring = await loadRsaKeyring(supabase);
   const { store } = createDocumentCollections(supabase);
   const rawUsers = new DocumentCollection<StoredDoc<User>>("users", store);
+  const rawReviews = new DocumentCollection<StoredDoc<Review>>("reviews", store);
   await encryptExistingUserFields(rawUsers, keyring);
+  await encryptExistingReviewBodies(rawReviews, keyring);
   await hashExistingPasswords(rawUsers);
   const db = wrapStore(store, supabase, true, keyring);
 

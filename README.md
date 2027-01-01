@@ -68,13 +68,15 @@ The KEK private exponent (`RSA_KEK_PRIVATE_EXPONENT`) is server-only and should 
 
 User ciphertexts include their RSA key version, so the server can decrypt values using retired keys while a migration is in progress. The server loads active/decryption keys from the Supabase registry and resolves private exponents from server-only environment variables. `GET /api/keys` returns only the active public modulus, exponent, and key version; private values are never sent to clients.
 
+Book review text uses the same versioned RSA keyring: Supabase stores the encrypted body, while the server decrypts it before displaying reviews to readers. Ratings and review metadata remain queryable. Existing review bodies are encrypted during database initialization; no SQL schema migration is required because the JSONB document shape is unchanged.
+
 The RSA SQL migrations are a one-time database setup prerequisite. For each local demo rotation, stop every app instance and background job, back up `.env.local` and the database, then run this single command:
 
 ```bash
 npm run db:rotate-rsa-key
 ```
 
-Type `ROTATE` at the confirmation prompt. The command checks that the database migrations are present, stages a new key and its private exponent in ignored `.env.local`, migrates user fields in stable batches, verifies that each value decrypts with the new key, and switches the active key transactionally. If interrupted before activation, rerun the same command; already-migrated fields are skipped. A completed activation needs no rerun. The previous key remains retired and is needed to read any data still carrying its version. Keep all retired private-key secrets and KEK backups until you have independently verified the migration and backups. Restart app instances after activation. For a prepared maintenance window in a non-interactive terminal, `--yes` skips the confirmation prompt.
+Type `ROTATE` at the confirmation prompt. The command checks that the database migrations are present, stages a new key and its private exponent in ignored `.env.local`, migrates user fields and review bodies in stable batches, verifies that each value decrypts with the new key, and switches the active key transactionally. If interrupted before activation, rerun the same command; already-migrated fields are skipped. A completed activation needs no rerun. The previous key remains retired and is needed to read any data still carrying its version. Keep all retired private-key secrets and KEK backups until you have independently verified the migration and backups. Restart app instances after activation. For a prepared maintenance window in a non-interactive terminal, `--yes` skips the confirmation prompt.
 
 This rotation script is for the local academic demo: it writes new secrets to `.env.local` and is not a hosted secret-manager workflow. Never put private exponents in a `NEXT_PUBLIC_*` variable or expose them through the public-key endpoint.
 
