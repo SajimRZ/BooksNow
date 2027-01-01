@@ -569,6 +569,7 @@ export const fr: Messages = {
     resolve: "Résoudre",
     resolvedToast: "Demande résolue.",
     closedConversation: "Cette demande est résolue. Commencez-en une nouvelle pour continuer.",
+    legacyMessageUnavailable: "Ce message ancien utilise un format de chiffrement hérité et ne peut pas être lu dans la version de démonstration actuelle, qui utilise uniquement ECC.",
     librarianChat: "Contacter l'équipe de la bibliothèque",
     privateNotice: "Seuls vous et les bibliothécaires et administrateurs de cette bibliothèque pouvez voir cette conversation.",
     selectIssue: "Sélectionnez une demande",

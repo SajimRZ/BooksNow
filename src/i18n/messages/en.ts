@@ -550,6 +550,7 @@ export const en = {
     resolve: "Resolve",
     resolvedToast: "Issue resolved.",
     closedConversation: "This issue is resolved. Start a new question to continue.",
+    legacyMessageUnavailable: "This older message uses a legacy encryption format and cannot be read in the current ECC-only demo.",
     librarianChat: "Talk to the library team",
     privateNotice: "Only you and this library's librarians and admins can see this conversation.",
     selectIssue: "Select a question",

@@ -14,16 +14,16 @@ afterEach(() => {
 });
 
 describe("database client cache", () => {
-  it("invalidates a pre-support-chat global DB instance after a shape change", async () => {
+  it("invalidates a pre-encryption global DB instance after a store shape change", async () => {
     const stale = Promise.resolve({});
     dbCache.__libraryDb = stale;
-    dbCache.__libraryDbCacheVersion = 1;
+    dbCache.__libraryDbCacheVersion = 2;
 
     const { createMemoryDb } = await import("@/lib/db/client");
     const db = createMemoryDb();
 
     expect(dbCache.__libraryDb).toBeUndefined();
-    expect(dbCache.__libraryDbCacheVersion).toBe(2);
+    expect(dbCache.__libraryDbCacheVersion).toBe(3);
     expect(db.supportIssues).toBeDefined();
     expect(db.supportMessages).toBeDefined();
   });

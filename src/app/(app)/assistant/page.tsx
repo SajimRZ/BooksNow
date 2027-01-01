@@ -59,15 +59,18 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
           senderId: message.senderId,
           senderName: userNames.get(message.senderId) ?? "Reader",
           senderRole: message.senderRole,
-          body: decryptSupportMessage(message.envelope, {
-            libraryId: message.libraryId,
-            issueId: message.issueId,
-            messageId: message._id,
-            senderId: message.senderId,
-            issueOwnerId: selectedIssue.userId,
-            senderRole: message.senderRole,
-            createdAt: message.createdAt,
-          }),
+          body:
+            message.envelope.version === 1
+              ? null
+              : decryptSupportMessage(message.envelope, {
+                  libraryId: message.libraryId,
+                  issueId: message.issueId,
+                  messageId: message._id,
+                  senderId: message.senderId,
+                  issueOwnerId: selectedIssue.userId,
+                  senderRole: message.senderRole,
+                  createdAt: message.createdAt,
+                }),
           createdAt: i18n.date(message.createdAt, "dateTime"),
         })),
       }
