@@ -25,7 +25,7 @@ type InboxMessage = {
   senderId: string;
   senderName: string;
   senderRole: Role;
-  body: string;
+  body: string | null;
   createdAt: string;
 };
 
@@ -179,7 +179,9 @@ export function SupportInbox({
                         <span>{t(`roles.${message.senderRole}`)}</span>
                         <time>{message.createdAt}</time>
                       </div>
-                      <p className="whitespace-pre-wrap break-words text-sm">{message.body}</p>
+                      <p className="whitespace-pre-wrap break-words text-sm">
+                        {message.body ?? t("support.legacyMessageUnavailable")}
+                      </p>
                     </div>
                   </div>
                 );

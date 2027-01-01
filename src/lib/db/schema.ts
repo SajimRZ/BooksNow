@@ -204,7 +204,7 @@ export type SupportIssue = {
   resolvedAt: Date | null;
 };
 
-export type EncryptedSupportMessage = {
+export type EncryptedSupportMessageV1 = {
   version: 1;
   ephemeralPublicKey: string;
   salt: string;
@@ -213,6 +213,15 @@ export type EncryptedSupportMessage = {
   authTag: string;
   mac: string;
 };
+
+export type EncryptedSupportMessageV2 = {
+  version: 2;
+  plaintextLength: number;
+  ciphertext: string;
+  mac: string;
+};
+
+export type EncryptedSupportMessage = EncryptedSupportMessageV1 | EncryptedSupportMessageV2;
 
 export type SupportMessage = {
   id: string;

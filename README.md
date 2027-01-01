@@ -21,7 +21,7 @@ The implementation checklist is maintained in [Feature Status](docs/FEATURE_STAT
 **Bonus**
 - **Supabase database** with server-only database access, plus a daily job for reminders and the demo reset.
 - **Authentication with roles:** admin, librarian and member, set per library and checked on the server for every action, not just hidden in the UI.
-- **Librarian support inbox:** members see only their own issues; librarians and admins share a library-scoped queue, can read complete chat histories, and resolve any issue. Message bodies are encrypted at rest and authenticated with P-256 ECDH-derived AES-GCM keys plus HMAC-SHA-256.
+- **Librarian support inbox:** members see only their own issues; librarians and admins share a library-scoped queue, can read complete chat histories, and resolve any issue. Message bodies use custom P-256 EC-ElGamal encryption with HMAC-SHA-256 integrity; the database accepts only ECC version-two envelopes.
 - **AI features** (free, no API key): an "Ask the Librarian" chat that only recommends books the library has, natural-language "smart search", personal picks, and auto-written book descriptions. Each has a non-AI fallback.
 - **Extras:** several libraries with their own rules, fines, notifications, reports with CSV exports, an activity log, a public catalogue, four languages, system-aware dark mode with a persisted preference, and a mobile layout.
 
@@ -62,7 +62,7 @@ First sign up with an email address you control and complete TOTP enrollment. Th
 
 Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, the server-only `SUPABASE_SECRET_KEY`, `AUTH_SECRET`, the data-key `RSA_*` variables, and the server-only `RSA_KEK_*` variables from `.env.example`. The publishable key is public; the Supabase secret, all RSA private exponents, and the KEK private exponent must never be exposed in client code. Back up private keys securely: losing a key makes data encrypted with it unrecoverable. `DEBUG_SESSION_TIMEOUT_SECONDS` overrides the JWT session timeout (default: 30 days); `CRON_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM` are optional.
 
-The support inbox also requires `SUPPORT_ECC_PRIVATE_KEY_B64`. Keep it stable and backed up; losing or replacing it makes existing support messages unreadable. Support chat is encrypted at rest, not end-to-end; the server decrypts messages only after enforcing the current user's role and library scope.
+The support inbox also requires `SUPPORT_ECC_PRIVATE_KEY_B64`, a Base64-encoded P-256 private scalar. `npm run db:generate-support-key` generates one using the platform secure random source; keep it stable and backed up. Support messages use custom from-scratch P-256 EC-ElGamal and HMAC-SHA-256. Legacy version-one AES-GCM messages were removed from the connected demo database; the database now rejects non-ECC support envelopes. The UI labels any legacy envelope encountered in an imported snapshot as unavailable. This custom BigInt ECC is an academic implementation, not constant-time or production-reviewed, so do not use it to protect real personal data. Support chat is encrypted at rest, not end-to-end; the server decrypts messages only after enforcing the current user's role and library scope.
 
 ### RSA key management
 
