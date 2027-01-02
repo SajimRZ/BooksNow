@@ -176,7 +176,7 @@ export default async function BookPage({ params }: PageProps<"/books/[id]">) {
             </TabsList>
 
             <TabsContent value="reviews" className="space-y-5 pt-4">
-              <ReviewForm bookId={book.id} existing={myReview ? { rating: myReview.rating, body: myReview.body ?? "" } : null} />
+              <ReviewForm key={myReview?.id ?? "new-review"} bookId={book.id} existing={myReview ? { id: myReview.id, rating: myReview.rating, body: myReview.body ?? "" } : null} />
               {reviews.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("bookPage.noReviews")}</p>
               ) : (

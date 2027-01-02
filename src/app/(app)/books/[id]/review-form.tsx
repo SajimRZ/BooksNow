@@ -1,15 +1,26 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Loader2, Star } from "lucide-react";
+import { Loader2, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { saveReview } from "@/lib/actions/misc";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { deleteReview, saveReview } from "@/lib/actions/misc";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n/client";
 
-export function ReviewForm({ bookId, existing }: { bookId: string; existing: { rating: number; body: string } | null }) {
+export function ReviewForm({ bookId, existing }: { bookId: string; existing: { id: string; rating: number; body: string } | null }) {
   const { t } = useI18n();
   const [rating, setRating] = useState(existing?.rating ?? 0);
   const [hover, setHover] = useState(0);
@@ -19,9 +30,12 @@ export function ReviewForm({ bookId, existing }: { bookId: string; existing: { r
 
   if (!open) {
     return (
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-        {t("reviews.edit")}
-      </Button>
+      <div className="flex gap-2">
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+          {t("reviews.edit")}
+        </Button>
+        {existing && <DeleteReviewButton reviewId={existing.id} />}
+      </div>
     );
   }
 
@@ -70,5 +84,43 @@ export function ReviewForm({ bookId, existing }: { bookId: string; existing: { r
         </Button>
       </div>
     </form>
+  );
+}
+
+function DeleteReviewButton({ reviewId }: { reviewId: string }) {
+  const { t } = useI18n();
+  const [pending, start] = useTransition();
+
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button variant="destructive" size="sm" disabled={pending}>
+          <Trash2 /> {t("common.delete")}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("reviews.deleteTitle")}</AlertDialogTitle>
+          <AlertDialogDescription>{t("reviews.deleteBody")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            className="bg-destructive text-white hover:bg-destructive/90"
+            disabled={pending}
+            onClick={(e) => {
+              e.preventDefault();
+              start(async () => {
+                const res = await deleteReview(reviewId);
+                if (res.ok) toast.success(res.message);
+                else toast.error(res.error);
+              });
+            }}
+          >
+            {pending && <Loader2 className="animate-spin" />} {t("common.delete")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

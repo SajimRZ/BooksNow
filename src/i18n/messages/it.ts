@@ -247,6 +247,8 @@ export const it: Messages = {
     placeholder: "Cosa ne pensi? (facoltativo)",
     update: "Aggiorna recensione",
     post: "Pubblica recensione",
+    deleteTitle: "Eliminare la tua recensione?",
+    deleteBody: "Questa operazione non si può annullare.",
   },
   bookForm: {
     editTitle: "Modifica libro",

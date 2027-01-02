@@ -247,6 +247,8 @@ export const fr: Messages = {
     placeholder: "Qu'en avez-vous pensé ? (facultatif)",
     update: "Mettre à jour l'avis",
     post: "Publier l'avis",
+    deleteTitle: "Supprimer votre avis ?",
+    deleteBody: "Cette action est irréversible.",
   },
   bookForm: {
     editTitle: "Modifier le livre",
