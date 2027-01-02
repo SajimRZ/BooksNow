@@ -247,6 +247,8 @@ export const es: Messages = {
     placeholder: "¿Qué te pareció? (opcional)",
     update: "Actualizar reseña",
     post: "Publicar reseña",
+    deleteTitle: "¿Eliminar tu reseña?",
+    deleteBody: "Esta acción no se puede deshacer.",
   },
   bookForm: {
     editTitle: "Editar libro",

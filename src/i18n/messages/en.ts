@@ -239,6 +239,8 @@ export const en = {
     placeholder: "What did you think? (optional)",
     update: "Update review",
     post: "Post review",
+    deleteTitle: "Delete your review?",
+    deleteBody: "This can't be undone.",
   },
   bookForm: {
     editTitle: "Edit book",

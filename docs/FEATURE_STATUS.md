@@ -198,7 +198,7 @@ npm run db:rotate-rsa-key
 
 Status: Partial
 
-- Book reviews support create, view, edit, and delete operations.
+- Book reviews support create, view, edit, and delete operations; members can delete their own review from the book page.
 - The review implementation is in `src/app/(app)/books/[id]/review-form.tsx` and `src/lib/actions/misc.ts`.
 - The complete review document is encrypted with the active versioned RSA key before it is stored and decrypted server-side for review reads, so other readers see the normal review rather than ciphertext. Existing review records are encrypted during database initialization.
 - Random row IDs and RSA-encrypted lookup values support required uniqueness constraints. Review ratings and book/user associations are no longer plaintext in Supabase.
